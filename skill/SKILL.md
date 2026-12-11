@@ -9,8 +9,8 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 
 ## Requirements
 
-- **Python 3** on the machine where the agent runs. The scanner uses only the standard library, so there is nothing to install.
-- Read access to the project. Write access is needed only for the fix step, and only after the user approves.
+- **Python 3.9 or newer** on the machine where the agent runs (tested on 3.13). Run it as `python3` on macOS and Linux, or `py -3` on Windows. The scanner uses only the standard library, so there is nothing to install.
+- Read access to the project. Write access is needed only if the user approves writing the report file or making fixes.
 
 ## Ground rules
 
@@ -18,21 +18,23 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 - **Scanner hits are leads, not verdicts.** Read the code around every hit before reporting it.
 - **Never repeat a secret.** Refer to a found key or password by file and line, masked to its first 4 characters.
 - **Change nothing until the user approves the fix plan.**
-- **Say exactly what was checked.** "No findings" means none of the patterns below were found in the files scanned. It never means "secure".
+- **Say exactly what was checked.** A clean scan means only that the scanner found none of the patterns in rows marked *scanner* below. Rows marked *manual* are covered only by your own review in step 3. Never call the code "secure".
 
 ## Workflow
 
 1. **Scope.** Ask which folder to audit (default: the project root) and whether you may run the test suite. List the languages present. The scanner reads Python, JavaScript and TypeScript; for any other language, do the manual review only and tell the user so.
 
-2. **Scan.** Run the scanner on the folder:
+2. **Scan.** Run the scanner that ships with this skill (`scripts/scan.py` inside this skill's folder, not a path in the audited project), passing the folder to audit:
 
    ```
-   python scripts/scan.py <folder> --format json
+   python3 <this-skill-folder>/scripts/scan.py <folder-to-audit> --format json
    ```
 
-   If this skill's files are not on disk (some marketplaces deliver scripts inline), write `scripts/scan.py` to a temporary file, run it from there, then delete it.
+   If this skill's files are not on disk (some marketplaces deliver scripts inline), write `scripts/scan.py` to a temporary file, run it from there with the same arguments, then delete it.
 
-   Exit codes: `0` finished with no findings, `1` finished with findings, `2` could not run (read the message on stderr). Note the `skipped` list: files over 1 MB, binary files, dependency folders (`node_modules`, virtual environments, `vendor`, build output) and symbolic links are not scanned. Say so in the report.
+   Exit codes: `0` finished with no findings, `1` finished with findings, `2` could not run (read the message on stderr).
+
+   What is not scanned: the `skipped` list in the output names files over 1 MB and binary files. Dependency and build folders (`node_modules`, virtual environments, `vendor`, `dist`, `build`, caches) and symbolic links are excluded silently and never appear in that list. Say both in the report.
 
 3. **Manual review.** The scanner does not cover every mistake yet (see the **Scanner** column below). For every row marked *manual*, search the code yourself. Useful starting points:
    - Python: `hashlib`, `hmac`, `secrets`, `random`, `cryptography`, `Crypto`/`Cryptodome`, `jwt`, `ssl`, `verify=`
@@ -42,23 +44,24 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 
 4. **Confirm.** For each lead, read enough of the surrounding code to decide: *confirmed*, *false positive* (give the reason) or *needs information* (ask the user). A weak hash used as a cache key is not a password-hashing bug; the same hash on a password is.
 
-5. **Report.** Write `KEYSMITH_REPORT.md` in the project root with:
+5. **Report.** Show the report to the user in the conversation, with:
    - a summary: files scanned, files skipped, findings by severity
    - one row per confirmed finding: ID, severity, `file:line`, what is wrong, one concrete way an attacker uses it, the proposed fix
    - the false positives you dismissed, with reasons
    - what was not checked
 
-   Then show the user the summary and ask which findings to fix.
+   Then ask two things: which findings to fix, and whether to save the report as `KEYSMITH_REPORT.md` in the project root. Write nothing to the project until they say yes; on a read-only project the conversation report is the deliverable.
 
 6. **Fix (after approval).** One finding at a time:
    - make the smallest change that removes the weakness, using the project's existing libraries when they are sound
    - add a regression test that fails on the old code and passes on the new
    - run the tests and report the result honestly, including anything you could not run
    - if a fix needs a new dependency (for example `argon2-cffi`), name it and ask before adding it
+   - **keep existing data working in the same change.** If the fix changes how stored data is read (password hashes, encrypted records, signed tokens), it must still accept data made the old way, and its tests must prove it. For example: verify a password with the new scheme, fall back to the old hash, and rehash with Argon2id on a successful login; decrypt the old format and write the new one; accept the old key alongside the new one during a key rotation. A fix that locks out existing users or loses data is not finished.
 
-7. **Protect existing data.** If data was already produced with the weak scheme (stored password hashes, encrypted records, issued tokens, leaked keys), do not silently break it. Write a migration plan in the report, for example: verify the old hash at the user's next login and rehash with Argon2id; re-encrypt records in the background; rotate a leaked key and revoke what it signed.
+7. **Plan what code cannot do.** Some clean-up happens outside the codebase: rotating a leaked key with its provider, revoking tokens it signed, re-encrypting old records in bulk, retiring the old-scheme fallback once every user has logged in again. List these steps, who does them and in what order.
 
-8. **Re-scan and close.** Run the scanner again, update each finding's status in `KEYSMITH_REPORT.md` (fixed, accepted risk, open) and summarise for the user.
+8. **Re-scan and close.** Run the scanner again, update each finding's status (fixed, accepted risk, open) in the conversation report, and in `KEYSMITH_REPORT.md` too if the user chose to save it, then summarise.
 
 ## Checklist
 
