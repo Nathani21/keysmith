@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+tone_instructions: "Explain the why behind each suggestion. The author is learning, so keep it clear and concrete."
+
+reviews:
+  profile: chill
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!**/*.png"
+  path_instructions:
+    - path: "skill/scripts/**"
+      instructions: >-
+        Shipped to buyers on Agensi. Each script runs alone from a temporary
+        file, so it must stay one self-contained file using only the Python
+        standard library, under 20 KB. Never execute or import the code being
+        scanned, never use the network, never follow symlinks, never print
+        absolute paths. Every rule needs tests with a vulnerable sample and a
+        safe look-alike that must not be flagged.
+    - path: "skill/**/*.md"
+      instructions: >-
+        Instructions read by AI agents and buyers. Check every claim against
+        scan.py: rule IDs, severities, exit codes and limits must match the
+        code. Fix advice must be current best practice (Argon2id, scrypt or
+        bcrypt for passwords; AES-GCM or ChaCha20-Poly1305; the secrets module
+        or crypto.randomBytes for tokens).
+    - path: "tests/**"
+      instructions: >-
+        Tests must not use the network or touch files outside tmp_path.
+    - path: ".github/workflows/**"
+      instructions: >-
+        The job must stay named "test", because branch protection requires
+        that check.
+
+chat:
+  auto_reply: true
