@@ -29,7 +29,9 @@ reviews:
         or crypto.randomBytes for tokens).
     - path: "tests/**"
       instructions: >-
-        Tests must not use the network or touch files outside tmp_path.
+        Tests must not use the network. Tests that create or change files
+        must do so inside tmp_path. Reading the repo's own checked-in files
+        (skill/, tests/) is allowed: that is how SKILL.md is checked.
     - path: ".github/workflows/**"
       instructions: >-
         The job must stay named "test", because branch protection requires
