@@ -96,18 +96,16 @@ def rule(rule_id: str) -> Callable:
     return register
 
 
-@functools.lru_cache(maxsize=4)
-def _line_index(text: str) -> tuple:
-    """Split lines and record where each starts, once per file."""
+def line_index(text: str) -> tuple:
+    """(lines, start offset of each line). Build once per file and reuse."""
     starts = [0]
     for match in re.finditer("\n", text):
         starts.append(match.end())
     return text.splitlines(), starts
 
 
-def snippet_at(text: str, line: int) -> str:
+def snippet_at(lines: list, line: int) -> str:
     """The stripped source line, cut to MAX_SNIPPET characters."""
-    lines, _ = _line_index(text)
     if not 1 <= line <= len(lines):
         return ""
     stripped = lines[line - 1].strip()
@@ -116,9 +114,8 @@ def snippet_at(text: str, line: int) -> str:
     return stripped
 
 
-def line_of(text: str, offset: int) -> int:
+def line_of(starts: list, offset: int) -> int:
     """1-based line number of a character offset."""
-    _, starts = _line_index(text)
     return bisect.bisect_right(starts, offset)
 
 
@@ -278,7 +275,7 @@ def _assigned_names(node: ast.AST) -> list:
     return names
 
 
-def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, text: str) -> Iterator[Finding]:
+def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, lines: list) -> Iterator[Finding]:
     """Check one scope in source order; a hash binding ends when the name is reassigned."""
     env = dict(inherited)
     hash_vars = {}
@@ -321,11 +318,12 @@ def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, text: str) -
                 algo, data = hash_vars[func.value.id], list(node.args)
         if algo and any(node_mentions_password(arg) for arg in data):
             yield Finding("KS001", "high", name, node.lineno,
-                          KS001_MESSAGE.format(algo=algo), snippet_at(text, node.lineno))
+                          KS001_MESSAGE.format(algo=algo), snippet_at(lines, node.lineno))
 
 
 def _python_ks001(name: str, text: str) -> Iterator[Finding]:
     tree = parse_python(text)
+    lines, _ = line_index(text)
     module_env = {}
     for node in tree.body:
         for local, bound in _import_bindings(node).items():
@@ -333,10 +331,10 @@ def _python_ks001(name: str, text: str) -> Iterator[Finding]:
                 module_env.pop(local, None)
             else:
                 module_env[local] = bound
-    yield from _python_ks001_scope(tree, {}, name, text)
+    yield from _python_ks001_scope(tree, {}, name, lines)
     for node in ast.walk(tree):
         if isinstance(node, SCOPES):
-            yield from _python_ks001_scope(node, module_env, name, text)
+            yield from _python_ks001_scope(node, module_env, name, lines)
 
 
 JS_HASH = "md5|sha1|sha224|sha256|sha384|sha512|sha3-256|sha3-512|ripemd160"
@@ -379,17 +377,18 @@ def call_arguments(text: str, open_paren: int) -> str:
 
 def _js_ks001(name: str, text: str) -> Iterator[Finding]:
     seen = set()
+    lines, starts = line_index(text)
     for pattern in JS_PATTERNS:
         for match in pattern.finditer(text):
             if not mentions_password(call_arguments(text, match.end() - 1)):
                 continue
-            line = line_of(text, match.start())
+            line = line_of(starts, match.start())
             if line in seen:
                 continue
             seen.add(line)
             algo = match.group(1).lower().replace("-", "")
             yield Finding("KS001", "high", name, line,
-                          KS001_MESSAGE.format(algo=algo), snippet_at(text, line))
+                          KS001_MESSAGE.format(algo=algo), snippet_at(lines, line))
 
 
 @rule("KS001")
