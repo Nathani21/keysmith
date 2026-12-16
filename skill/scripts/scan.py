@@ -17,14 +17,17 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import ast
+import functools
 import json
 import os
+import re
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional, Sequence
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 # Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
@@ -97,8 +100,182 @@ class ScanResult:
 # A rule receives (relative path, language, file text) and yields findings.
 Rule = Callable[[str, str, str], Iterable[Finding]]
 
-# Rules are added here in later versions, one rule family per release.
+# Every rule registered with @rule, in ID order.
 RULES: list = []
+
+# Longest snippet shown in a report; longer lines are cut.
+MAX_SNIPPET = 120
+
+
+def rule(rule_id: str) -> Callable:
+    """Register a rule function under its ID (KS001, KS002, ...)."""
+
+    def register(func: Callable) -> Callable:
+        func.rule_id = rule_id
+        RULES.append(func)
+        return func
+
+    return register
+
+
+def snippet_at(text: str, line: int) -> str:
+    """The stripped source line, cut to MAX_SNIPPET characters."""
+    lines = text.splitlines()
+    if not 1 <= line <= len(lines):
+        return ""
+    stripped = lines[line - 1].strip()
+    if len(stripped) > MAX_SNIPPET:
+        return stripped[: MAX_SNIPPET - 3] + "..."
+    return stripped
+
+
+def line_of(text: str, offset: int) -> int:
+    """1-based line number of a character offset."""
+    return text.count("\n", 0, offset) + 1
+
+
+@functools.lru_cache(maxsize=4)
+def parse_python(text: str) -> ast.Module:
+    """Parse Python once per file; every Python rule shares the tree."""
+    return ast.parse(text)
+
+
+# --- Names that look like passwords -----------------------------------------
+
+PASSWORD_WORDS = frozenset({"password", "passwd", "passphrase", "pwd", "pw", "pass"})
+
+# A password word next to one of these names something that is not a password
+# (a reset token, a length limit, a form label), so it is not flagged.
+NOT_A_PASSWORD = frozenset(
+    {"token", "reset", "url", "link", "hint", "policy", "length", "len", "min", "max",
+     "label", "field", "regex", "pattern", "prompt", "file", "path", "hash", "hashed"}
+)
+
+
+def name_parts(identifier: str) -> list:
+    """Split snake_case and camelCase into lowercase words."""
+    return [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", identifier)]
+
+
+def is_password_name(identifier: str) -> bool:
+    """True for names like password, user_pwd, newPassword; false for passport."""
+    parts = set(name_parts(identifier))
+    return bool(parts & PASSWORD_WORDS) and not parts & NOT_A_PASSWORD
+
+
+def mentions_password(source: str) -> bool:
+    """True if any identifier or quoted key in a code fragment looks like a password."""
+    return any(is_password_name(w) for w in re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", source))
+
+
+# --- KS001: weak password hashing ---------------------------------------------
+
+KS001_MESSAGE = "fast hash ({algo}) applied to a password; use Argon2id, scrypt or bcrypt"
+
+FAST_HASHES = frozenset(
+    {"md5", "sha1", "sha224", "sha256", "sha384", "sha512", "sha3_224", "sha3_256",
+     "sha3_384", "sha3_512", "blake2b", "blake2s"}
+)
+
+# pycryptodome modules: Crypto.Hash.SHA256.new(data)
+PYCRYPTO_HASHES = frozenset({"MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512",
+                             "SHA3_256", "SHA3_512", "BLAKE2b", "BLAKE2s"})
+
+
+def _python_hash_aliases(tree: ast.Module) -> tuple:
+    """Names bound to the hashlib module, and to fast hash functions."""
+    modules, functions = set(), {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "hashlib":
+                    modules.add(alias.asname or "hashlib")
+        elif isinstance(node, ast.ImportFrom) and node.module == "hashlib":
+            for alias in node.names:
+                if alias.name in FAST_HASHES:
+                    functions[alias.asname or alias.name] = alias.name
+    return modules, functions
+
+
+def _python_hash_call(call: ast.Call, modules: set, functions: dict) -> tuple:
+    """(algorithm, data arguments) if this call creates a fast hash, else (None, [])."""
+    func = call.func
+    data = list(call.args) + [k.value for k in call.keywords if k.arg in ("data", "string")]
+    if isinstance(func, ast.Name) and func.id in functions:
+        return functions[func.id], data
+    if isinstance(func, ast.Attribute):
+        owner = func.value
+        if isinstance(owner, ast.Name) and owner.id in modules:
+            if func.attr in FAST_HASHES:
+                return func.attr, data
+            if func.attr == "new" and call.args and isinstance(call.args[0], ast.Constant):
+                algo = str(call.args[0].value).lower().replace("-", "")
+                if algo in FAST_HASHES:
+                    return algo, data[1:]
+        if func.attr == "new":
+            owner_name = owner.id if isinstance(owner, ast.Name) else getattr(owner, "attr", "")
+            if owner_name in PYCRYPTO_HASHES:
+                return owner_name.lower(), data
+    return None, []
+
+
+def _python_ks001(name: str, text: str) -> Iterator[Finding]:
+    tree = parse_python(text)
+    modules, functions = _python_hash_aliases(tree)
+    hash_vars = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            algo, _ = _python_hash_call(node.value, modules, functions)
+            if algo:
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        hash_vars[target.id] = algo
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        algo, data = _python_hash_call(node, modules, functions)
+        func = node.func
+        if algo is None and isinstance(func, ast.Attribute) and func.attr == "update":
+            if isinstance(func.value, ast.Name) and func.value.id in hash_vars:
+                algo, data = hash_vars[func.value.id], list(node.args)
+        if algo and any(mentions_password(ast.unparse(arg)) for arg in data):
+            yield Finding("KS001", "high", name, node.lineno,
+                          KS001_MESSAGE.format(algo=algo), snippet_at(text, node.lineno))
+
+
+JS_HASH = "md5|sha1|sha224|sha256|sha384|sha512|sha3-256|sha3-512|ripemd160"
+JS_PATTERNS = (
+    # crypto.createHash('sha256').update(password)
+    re.compile(r"createHash\(\s*['\"`](" + JS_HASH + r")['\"`]\s*\)\s*\.update\(([^)]*)", re.I),
+    # md5(password), sha256(password), CryptoJS.SHA256(password)
+    re.compile(r"(?<![\w.'\"`])(?:CryptoJS\.)?(md5|sha1|sha256|sha512|sha3)\s*\(([^)]*)", re.I),
+    # crypto.subtle.digest('SHA-256', encoder.encode(password))
+    re.compile(r"subtle\.digest\(\s*['\"`](SHA-\d+)['\"`]\s*,([^)]*)", re.I),
+)
+
+
+def _js_ks001(name: str, text: str) -> Iterator[Finding]:
+    seen = set()
+    for pattern in JS_PATTERNS:
+        for match in pattern.finditer(text):
+            if not mentions_password(match.group(2)):
+                continue
+            line = line_of(text, match.start())
+            if line in seen:
+                continue
+            seen.add(line)
+            algo = match.group(1).lower().replace("-", "")
+            yield Finding("KS001", "high", name, line,
+                          KS001_MESSAGE.format(algo=algo), snippet_at(text, line))
+
+
+@rule("KS001")
+def ks001_weak_password_hashing(name: str, language: str, text: str) -> Iterator[Finding]:
+    """MD5, SHA-1, SHA-2, SHA-3 or BLAKE2 applied directly to a password."""
+    if language == "python":
+        yield from _python_ks001(name, text)
+    else:
+        yield from _js_ks001(name, text)
 
 
 def language_for(path: Path) -> Optional[str]:
@@ -169,8 +346,16 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         if text is None:
             result.skipped.append({"path": name, "reason": reason})
             continue
-        result.files_scanned += 1
         language = language_for(path)
+        if language == "python":
+            try:
+                parse_python(text)
+            except (SyntaxError, ValueError) as error:
+                line = getattr(error, "lineno", None)
+                where = f" (line {line})" if line else ""
+                result.skipped.append({"path": name, "reason": f"not valid Python 3{where}"})
+                continue
+        result.files_scanned += 1
         for rule in active:
             result.findings.extend(rule(name, language, text))
     result.findings.sort(key=lambda f: (f.path, f.line, f.rule))

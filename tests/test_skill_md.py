@@ -43,12 +43,24 @@ def test_checklist_lists_every_planned_rule_once():
     assert rows == [f"KS{n:03d}" for n in range(1, 11)]
 
 
-def test_scanner_column_is_honest():
-    """A rule may say "scanner" only once scan.py actually has rules."""
+def scanner_column():
     _, body = read_frontmatter()
-    claims_scanner = re.findall(r"\| scanner \|$", body, flags=re.MULTILINE)
-    if not scan.RULES:
-        assert claims_scanner == []
+    return dict(re.findall(r"^\| (KS\d{3}) \|.*\| (scanner|manual) \|$", body, flags=re.MULTILINE))
+
+
+def test_scanner_column_matches_registered_rules():
+    """A row says "scanner" exactly when scan.py has that rule."""
+    marked = {rule_id for rule_id, value in scanner_column().items() if value == "scanner"}
+    assert marked == {r.rule_id for r in scan.RULES}
+
+
+def test_every_scanner_rule_has_a_reference():
+    for r in scan.RULES:
+        reference = SKILL_DIR / "references" / f"{r.rule_id}.md"
+        assert reference.is_file(), reference
+        text = reference.read_text(encoding="utf-8")
+        assert "## What the scanner finds, and what it misses" in text
+        assert "## Tests to add" in text
 
 
 def test_exit_codes_match_the_scanner_docstring():
