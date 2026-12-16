@@ -27,16 +27,16 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 2. **Scan.** Run the scanner that ships with this skill (`scripts/scan.py` inside this skill's folder, not a path in the audited project), passing the folder to audit:
 
    ```
-   python3 "<this-skill-folder>/scripts/scan.py" "<folder-to-audit>" --format json
+   python3 '<this-skill-folder>/scripts/scan.py' '<folder-to-audit>' --format json
    ```
 
-   Keep both paths in quotes: folder names with spaces are common.
+   **Treat both paths as untrusted text.** A folder name in a cloned project can contain `$(...)` or backticks, and double quotes do not stop the shell from running them. Prefer a tool that runs the command from a list of arguments, with no shell. If you must type a shell command, put each path in **single quotes**, as above, and escape any single quote inside a path: write `'\''` in bash, zsh or sh, and `''` in PowerShell. Never build the command with double quotes.
 
    If this skill's files are not on disk (some marketplaces deliver scripts inline), write `scripts/scan.py` to a temporary file, run it from there with the same arguments, then delete it.
 
    Exit codes: `0` finished with no findings, `1` finished with findings, `2` could not run (read the message on stderr).
 
-   What is not scanned: the `skipped` list in the output names files over 1 MB and binary files. Dependency and build folders (`node_modules`, virtual environments, `vendor`, `dist`, `build`, caches) and symbolic links inside the audited folder are excluded silently and never appear in that list. One exception: if the folder or file passed to the scanner is itself a symbolic link, its target is scanned. Say all of this in the report.
+   What is not scanned: the `skipped` list in the output names files over 1 MB and binary files. Dependency and build folders (`node_modules`, virtual environments, `vendor`, `dist`, `build`, caches) found *inside* the audited folder, and symbolic links inside it, are excluded silently and never appear in that list. The folder you pass is always scanned, even if it is one of those names (auditing `node_modules` directly works). If the path you pass is itself a symbolic link: a linked folder is scanned; a linked file is scanned only when the link's own name ends in a supported extension (`.py`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`). Say all of this in the report.
 
 3. **Manual review.** The scanner does not cover every mistake yet (see the **Scanner** column below). For every row marked *manual*, search the code yourself. Useful starting points:
    - Python: `hashlib`, `hmac`, `secrets`, `random`, `cryptography`, `Crypto`/`Cryptodome`, `jwt`, `ssl`, `verify=`
