@@ -150,3 +150,97 @@ def test_rules_are_registered_in_id_order():
     ids = [r.rule_id for r in scan.RULES]
     assert ids == sorted(ids)
     assert "KS001" in ids
+
+
+# --- Review follow-ups (PR #6) -------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("from hashlib import new as make_hash\nx = make_hash('sha256', password)\n", [(2, "sha256")]),
+        ("from hashlib import new\nx = new('md5', password)\n", [(2, "md5")]),
+        ("import hashlib\nx = hashlib.new(name='sha256', data=password)\n", [(2, "sha256")]),
+        (
+            "import hashlib\ndef f(password):\n    h = hashlib.sha256()\n    h.update(password)\n",
+            [(4, "sha256")],
+        ),
+    ],
+)
+def test_python_hashlib_new_and_scoped_forms_are_flagged(tmp_path, source, expected):
+    assert ks001(tmp_path, "auth.py", source) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # h stops being a hash object once it is reassigned
+        "import hashlib\nh = hashlib.sha256(); h = set(); h.update(password)\n",
+        # a hash object in one function says nothing about h in another
+        "import hashlib\ndef a():\n    h = hashlib.sha256()\n    return h\n"
+        "def b(password):\n    h = {}\n    h.update(password=password)\n",
+        "import hashlib\ndef a():\n    h = hashlib.sha256()\n    return h\n"
+        "def b(h, password):\n    h.update(password)\n",
+        # a parameter shadows the imported hash function
+        "from hashlib import sha256\ndef f(sha256, password):\n    return sha256(password)\n",
+        # a later import replaces the hash name
+        "from hashlib import md5\nfrom mylib import md5\nx = md5(password)\n",
+        # hashlib.new with a non-literal or slow algorithm
+        "import hashlib\nx = hashlib.new(algo, password)\n",
+    ],
+)
+def test_python_rebound_and_shadowed_names_are_not_flagged(tmp_path, source):
+    assert ks001(tmp_path, "safe.py", source) == []
+
+
+def test_very_long_expressions_do_not_crash_the_scan(tmp_path):
+    operands = " + ".join(["part"] * 1500 + ["password"])
+    source = f"import hashlib\nx = hashlib.sha256({operands})\n"
+    (tmp_path / "long.py").write_text(source, encoding="utf-8")
+    result = scan.scan_path(tmp_path)
+    assert [(f.rule, f.line) for f in result.findings] == [("KS001", 2)]
+
+
+def test_a_rule_hitting_the_recursion_limit_is_reported_not_fatal(tmp_path, monkeypatch):
+    def deep_rule(name, language, text):
+        raise RecursionError
+
+    deep_rule.rule_id = "KS999"
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    result = scan.scan_path(tmp_path, rules=[deep_rule])
+    assert result.files_scanned == 1
+    assert result.skipped == [{"path": "a.py", "reason": "KS999: code too deeply nested to analyse"}]
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            "const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(password));\n",
+            [(1, "sha256")],
+        ),
+        ("const h = md5(getSalt() + password);\n", [(1, "md5")]),
+        ("const h = md5(')' + password);\n", [(1, "md5")]),
+        (
+            "const h = crypto.createHash('sha1').update(String(user.id) + password).digest('hex');\n",
+            [(1, "sha1")],
+        ),
+    ],
+)
+def test_js_nested_calls_inside_arguments_are_read_fully(tmp_path, source, expected):
+    assert ks001(tmp_path, "a.js", source) == expected
+
+
+def test_js_arguments_stop_at_the_matching_parenthesis(tmp_path):
+    source = "const h = md5(body); login(password);\n"
+    assert ks001(tmp_path, "a.js", source) == []
+
+
+def test_many_findings_in_one_file_stay_fast(tmp_path):
+    import time
+
+    source = "const h = md5(password);\n" * 20_000
+    (tmp_path / "big.js").write_text(source, encoding="utf-8")
+    started = time.perf_counter()
+    result = scan.scan_path(tmp_path)
+    assert len(result.findings) == 20_000
+    assert time.perf_counter() - started < 5

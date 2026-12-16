@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import bisect
 import functools
 import json
 import os
@@ -37,40 +38,17 @@ BINARY_SNIFF_BYTES = 8192
 
 # Folders that hold dependencies, build output or tool caches, not the
 # project's own code.
-SKIP_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        "node_modules",
-        ".venv",
-        "venv",
-        "env",
-        "__pycache__",
-        ".tox",
-        ".nox",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".ruff_cache",
-        "site-packages",
-        "dist",
-        "build",
-        ".next",
-        "vendor",
-    }
-)
+SKIP_DIRS = frozenset({
+    ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__",
+    ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
+    "dist", "build", ".next", "vendor",
+})
 
 # File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
-    ".js": "javascript",
-    ".mjs": "javascript",
-    ".cjs": "javascript",
-    ".jsx": "javascript",
-    ".ts": "typescript",
-    ".mts": "typescript",
-    ".cts": "typescript",
-    ".tsx": "typescript",
+    ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
+    ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "typescript",
 }
 
 SEVERITIES = ("critical", "high", "medium", "low")
@@ -118,9 +96,18 @@ def rule(rule_id: str) -> Callable:
     return register
 
 
+@functools.lru_cache(maxsize=4)
+def _line_index(text: str) -> tuple:
+    """Split lines and record where each starts, once per file."""
+    starts = [0]
+    for match in re.finditer("\n", text):
+        starts.append(match.end())
+    return text.splitlines(), starts
+
+
 def snippet_at(text: str, line: int) -> str:
     """The stripped source line, cut to MAX_SNIPPET characters."""
-    lines = text.splitlines()
+    lines, _ = _line_index(text)
     if not 1 <= line <= len(lines):
         return ""
     stripped = lines[line - 1].strip()
@@ -131,7 +118,8 @@ def snippet_at(text: str, line: int) -> str:
 
 def line_of(text: str, offset: int) -> int:
     """1-based line number of a character offset."""
-    return text.count("\n", 0, offset) + 1
+    _, starts = _line_index(text)
+    return bisect.bisect_right(starts, offset)
 
 
 @functools.lru_cache(maxsize=4)
@@ -168,6 +156,22 @@ def mentions_password(source: str) -> bool:
     return any(is_password_name(w) for w in re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", source))
 
 
+def node_mentions_password(node: ast.AST) -> bool:
+    """mentions_password for a Python expression; iterative, so long ones can't recurse too deep."""
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name):
+            word = child.id
+        elif isinstance(child, ast.Attribute):
+            word = child.attr
+        elif isinstance(child, ast.Constant) and isinstance(child.value, str):
+            word = child.value if re.fullmatch(r"[A-Za-z_][\w-]{0,63}", child.value) else ""
+        else:
+            continue
+        if is_password_name(word.replace("-", "_")):
+            return True
+    return False
+
+
 # --- KS001: weak password hashing ---------------------------------------------
 
 KS001_MESSAGE = "fast hash ({algo}) applied to a password; use Argon2id, scrypt or bcrypt"
@@ -181,37 +185,75 @@ FAST_HASHES = frozenset(
 PYCRYPTO_HASHES = frozenset({"MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512",
                              "SHA3_256", "SHA3_512", "BLAKE2b", "BLAKE2s"})
 
+# hashlib.new and its aliases take the algorithm as an argument.
+HASHLIB_NEW = "new"
 
-def _python_hash_aliases(tree: ast.Module) -> tuple:
-    """Names bound to the hashlib module, and to fast hash functions."""
-    modules, functions = set(), {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "hashlib":
-                    modules.add(alias.asname or "hashlib")
-        elif isinstance(node, ast.ImportFrom) and node.module == "hashlib":
-            for alias in node.names:
-                if alias.name in FAST_HASHES:
-                    functions[alias.asname or alias.name] = alias.name
-    return modules, functions
+SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
-def _python_hash_call(call: ast.Call, modules: set, functions: dict) -> tuple:
-    """(algorithm, data arguments) if this call creates a fast hash, else (None, [])."""
+def _scope_nodes(scope: ast.AST) -> Iterator[ast.AST]:
+    """Nodes that belong to this scope, not to functions or classes inside it."""
+    stack = list(ast.iter_child_nodes(scope))
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, SCOPES):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def _import_bindings(node: ast.AST) -> dict:
+    """Names an import statement binds: 'module', a hash name, HASHLIB_NEW or None."""
+    bound = {}
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            local = alias.asname or alias.name.split(".")[0]
+            bound[local] = "module" if alias.name == "hashlib" else None
+    elif isinstance(node, ast.ImportFrom):
+        for alias in node.names:
+            local = alias.asname or alias.name
+            if node.module != "hashlib":
+                bound[local] = None
+            elif alias.name in FAST_HASHES or alias.name == HASHLIB_NEW:
+                bound[local] = alias.name
+            else:
+                bound[local] = None
+    return bound
+
+
+def _new_algorithm(call: ast.Call) -> tuple:
+    """(algorithm, data arguments) for hashlib.new(name, data) in any argument form."""
+    name_node, data = None, list(call.args[1:])
+    if call.args:
+        name_node = call.args[0]
+    for keyword in call.keywords:
+        if keyword.arg == "name":
+            name_node = keyword.value
+        elif keyword.arg in ("data", "string"):
+            data.append(keyword.value)
+    if isinstance(name_node, ast.Constant) and isinstance(name_node.value, str):
+        algo = name_node.value.lower().replace("-", "")
+        if algo in FAST_HASHES:
+            return algo, data
+    return None, []
+
+
+def _python_hash_call(call: ast.Call, env: dict) -> tuple:
+    """(algorithm, data args) if this call makes a fast hash; env maps names to 'module', a hash or 'new'."""
     func = call.func
     data = list(call.args) + [k.value for k in call.keywords if k.arg in ("data", "string")]
-    if isinstance(func, ast.Name) and func.id in functions:
-        return functions[func.id], data
+    if isinstance(func, ast.Name):
+        bound = env.get(func.id)
+        if bound == HASHLIB_NEW:
+            return _new_algorithm(call)
+        if bound in FAST_HASHES:
+            return bound, data
     if isinstance(func, ast.Attribute):
         owner = func.value
-        if isinstance(owner, ast.Name) and owner.id in modules:
+        if isinstance(owner, ast.Name) and env.get(owner.id) == "module":
             if func.attr in FAST_HASHES:
                 return func.attr, data
-            if func.attr == "new" and call.args and isinstance(call.args[0], ast.Constant):
-                algo = str(call.args[0].value).lower().replace("-", "")
-                if algo in FAST_HASHES:
-                    return algo, data[1:]
+            if func.attr == HASHLIB_NEW:
+                return _new_algorithm(call)
         if func.attr == "new":
             owner_name = owner.id if isinstance(owner, ast.Name) else getattr(owner, "attr", "")
             if owner_name in PYCRYPTO_HASHES:
@@ -219,46 +261,127 @@ def _python_hash_call(call: ast.Call, modules: set, functions: dict) -> tuple:
     return None, []
 
 
-def _python_ks001(name: str, text: str) -> Iterator[Finding]:
-    tree = parse_python(text)
-    modules, functions = _python_hash_aliases(tree)
+def _assigned_names(node: ast.AST) -> list:
+    """Plain names (re)bound by an assignment, loop or with statement."""
+    targets = []
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor)):
+        targets = [node.target]
+    elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+        targets = [node.optional_vars]
+    elif isinstance(node, ast.NamedExpr):
+        targets = [node.target]
+    names = []
+    for target in targets:
+        names.extend(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+    return names
+
+
+def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, text: str) -> Iterator[Finding]:
+    """Check one scope in source order; a hash binding ends when the name is reassigned."""
+    env = dict(inherited)
     hash_vars = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
-            algo, _ = _python_hash_call(node.value, modules, functions)
-            if algo:
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        hash_vars[target.id] = algo
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
+    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        params = scope.args
+        for arg in params.posonlyargs + params.args + params.kwonlyargs + [params.vararg, params.kwarg]:
+            if arg is not None:
+                env.pop(arg.arg, None)
+    events = []
+    for node in _scope_nodes(scope):
+        if isinstance(node, ast.Call):
+            events.append(((node.lineno, node.col_offset), 0, node))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)) or _assigned_names(node):
+            end = (getattr(node, "end_lineno", 0) or 0, getattr(node, "end_col_offset", 0) or 0)
+            events.append((end, 1, node))
+    for _, kind, node in sorted(events, key=lambda e: (e[0], e[1])):
+        if kind == 1:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for local, bound in _import_bindings(node).items():
+                    hash_vars.pop(local, None)
+                    if bound is None:
+                        env.pop(local, None)
+                    else:
+                        env[local] = bound
+                continue
+            value = getattr(node, "value", None)
+            algo = None
+            if isinstance(node, ast.Assign) and isinstance(value, ast.Call):
+                algo, _ = _python_hash_call(value, env)
+            for local in _assigned_names(node):
+                env.pop(local, None)
+                hash_vars.pop(local, None)
+                if algo:
+                    hash_vars[local] = algo
             continue
-        algo, data = _python_hash_call(node, modules, functions)
+        algo, data = _python_hash_call(node, env)
         func = node.func
         if algo is None and isinstance(func, ast.Attribute) and func.attr == "update":
             if isinstance(func.value, ast.Name) and func.value.id in hash_vars:
                 algo, data = hash_vars[func.value.id], list(node.args)
-        if algo and any(mentions_password(ast.unparse(arg)) for arg in data):
+        if algo and any(node_mentions_password(arg) for arg in data):
             yield Finding("KS001", "high", name, node.lineno,
                           KS001_MESSAGE.format(algo=algo), snippet_at(text, node.lineno))
 
 
+def _python_ks001(name: str, text: str) -> Iterator[Finding]:
+    tree = parse_python(text)
+    module_env = {}
+    for node in tree.body:
+        for local, bound in _import_bindings(node).items():
+            if bound is None:
+                module_env.pop(local, None)
+            else:
+                module_env[local] = bound
+    yield from _python_ks001_scope(tree, {}, name, text)
+    for node in ast.walk(tree):
+        if isinstance(node, SCOPES):
+            yield from _python_ks001_scope(node, module_env, name, text)
+
+
 JS_HASH = "md5|sha1|sha224|sha256|sha384|sha512|sha3-256|sha3-512|ripemd160"
+# Each pattern ends at the "(" whose arguments are checked for a password.
 JS_PATTERNS = (
     # crypto.createHash('sha256').update(password)
-    re.compile(r"createHash\(\s*['\"`](" + JS_HASH + r")['\"`]\s*\)\s*\.update\(([^)]*)", re.I),
+    re.compile(r"createHash\(\s*['\"`](" + JS_HASH + r")['\"`]\s*\)\s*\.update\s*\(", re.I),
     # md5(password), sha256(password), CryptoJS.SHA256(password)
-    re.compile(r"(?<![\w.'\"`])(?:CryptoJS\.)?(md5|sha1|sha256|sha512|sha3)\s*\(([^)]*)", re.I),
+    re.compile(r"(?<![\w.'\"`])(?:CryptoJS\.)?(md5|sha1|sha256|sha512|sha3)\s*\(", re.I),
     # crypto.subtle.digest('SHA-256', encoder.encode(password))
-    re.compile(r"subtle\.digest\(\s*['\"`](SHA-\d+)['\"`]\s*,([^)]*)", re.I),
+    re.compile(r"subtle\.digest\s*\((?=\s*['\"`](SHA-\d+)['\"`])", re.I),
 )
+
+# Longest argument list read after a JS hash call, in characters.
+MAX_JS_ARGS = 2000
+
+
+def call_arguments(text: str, open_paren: int) -> str:
+    """Text between "(" and its matching ")"; ignores parens in '...' and "...", stops at MAX_JS_ARGS."""
+    depth, quote, i = 0, None, open_paren
+    end = min(len(text), open_paren + MAX_JS_ARGS)
+    while i < end:
+        char = text[i]
+        if quote:
+            if char == "\\":
+                i += 1
+            elif char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_paren + 1 : i]
+        i += 1
+    return text[open_paren + 1 : end]
 
 
 def _js_ks001(name: str, text: str) -> Iterator[Finding]:
     seen = set()
     for pattern in JS_PATTERNS:
         for match in pattern.finditer(text):
-            if not mentions_password(match.group(2)):
+            if not mentions_password(call_arguments(text, match.end() - 1)):
                 continue
             line = line_of(text, match.start())
             if line in seen:
@@ -350,14 +473,23 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         if language == "python":
             try:
                 parse_python(text)
+            except RecursionError:
+                result.skipped.append({"path": name, "reason": "too deeply nested to parse"})
+                continue
             except (SyntaxError, ValueError) as error:
                 line = getattr(error, "lineno", None)
                 where = f" (line {line})" if line else ""
                 result.skipped.append({"path": name, "reason": f"not valid Python 3{where}"})
                 continue
         result.files_scanned += 1
-        for rule in active:
-            result.findings.extend(rule(name, language, text))
+        for check in active:
+            try:
+                result.findings.extend(check(name, language, text))
+            except RecursionError:
+                rule_id = getattr(check, "rule_id", "a rule")
+                result.skipped.append(
+                    {"path": name, "reason": f"{rule_id}: code too deeply nested to analyse"}
+                )
     result.findings.sort(key=lambda f: (f.path, f.line, f.rule))
     return result
 
