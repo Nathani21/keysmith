@@ -27,14 +27,16 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 2. **Scan.** Run the scanner that ships with this skill (`scripts/scan.py` inside this skill's folder, not a path in the audited project), passing the folder to audit:
 
    ```
-   python3 <this-skill-folder>/scripts/scan.py <folder-to-audit> --format json
+   python3 "<this-skill-folder>/scripts/scan.py" "<folder-to-audit>" --format json
    ```
+
+   Keep both paths in quotes: folder names with spaces are common.
 
    If this skill's files are not on disk (some marketplaces deliver scripts inline), write `scripts/scan.py` to a temporary file, run it from there with the same arguments, then delete it.
 
    Exit codes: `0` finished with no findings, `1` finished with findings, `2` could not run (read the message on stderr).
 
-   What is not scanned: the `skipped` list in the output names files over 1 MB and binary files. Dependency and build folders (`node_modules`, virtual environments, `vendor`, `dist`, `build`, caches) and symbolic links are excluded silently and never appear in that list. Say both in the report.
+   What is not scanned: the `skipped` list in the output names files over 1 MB and binary files. Dependency and build folders (`node_modules`, virtual environments, `vendor`, `dist`, `build`, caches) and symbolic links inside the audited folder are excluded silently and never appear in that list. One exception: if the folder or file passed to the scanner is itself a symbolic link, its target is scanned. Say all of this in the report.
 
 3. **Manual review.** The scanner does not cover every mistake yet (see the **Scanner** column below). For every row marked *manual*, search the code yourself. Useful starting points:
    - Python: `hashlib`, `hmac`, `secrets`, `random`, `cryptography`, `Crypto`/`Cryptodome`, `jwt`, `ssl`, `verify=`
@@ -57,11 +59,11 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
    - add a regression test that fails on the old code and passes on the new
    - run the tests and report the result honestly, including anything you could not run
    - if a fix needs a new dependency (for example `argon2-cffi`), name it and ask before adding it
-   - **keep existing data working in the same change.** If the fix changes how stored data is read (password hashes, encrypted records, signed tokens), it must still accept data made the old way, and its tests must prove it. For example: verify a password with the new scheme, fall back to the old hash, and rehash with Argon2id on a successful login; decrypt the old format and write the new one; accept the old key alongside the new one during a key rotation. A fix that locks out existing users or loses data is not finished.
+   - **keep existing data working in the same change.** If the fix changes how stored data is read (password hashes, encrypted records, signed tokens), it must still accept data made the old way, and its tests must prove it. For example: verify a password with the new scheme, fall back to the old hash, and rehash with Argon2id on a successful login; decrypt the old format and write the new one; accept the old key alongside the new one during a *planned* key rotation. Never keep accepting a key that has leaked: tokens or data signed with it must be revoked and users must sign in again, because an attacker can forge them. A fix that locks out existing users or loses data is not finished.
 
 7. **Plan what code cannot do.** Some clean-up happens outside the codebase: rotating a leaked key with its provider, revoking tokens it signed, re-encrypting old records in bulk, retiring the old-scheme fallback once every user has logged in again. List these steps, who does them and in what order.
 
-8. **Re-scan and close.** Run the scanner again, update each finding's status (fixed, accepted risk, open) in the conversation report, and in `KEYSMITH_REPORT.md` too if the user chose to save it, then summarise.
+8. **Re-scan and close.** Run the scanner again, update each finding's status (fixed, accepted risk, open) in the conversation report. An exposed key or secret counts as **fixed** only once it has been rotated and the old one revoked; moving it into an environment variable alone leaves it **open (rotation pending)**. Update `KEYSMITH_REPORT.md` too if the user chose to save it, then summarise.
 
 ## Checklist
 
