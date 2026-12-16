@@ -30,7 +30,10 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
    python3 '<this-skill-folder>/scripts/scan.py' '<folder-to-audit>' --format json
    ```
 
-   **Treat both paths as untrusted text.** A folder name in a cloned project can contain `$(...)` or backticks, and double quotes do not stop the shell from running them. Prefer a tool that runs the command from a list of arguments, with no shell. If you must type a shell command, put each path in **single quotes**, as above, and escape any single quote inside a path: write `'\''` in bash, zsh or sh, and `''` in PowerShell. Never build the command with double quotes.
+   **Treat both paths as untrusted text.** A folder name in a cloned project can contain characters that a shell runs as code: `$(...)`, backticks, and in PowerShell even typographic quotes (`‘ ’`). Never escape a path yourself. Instead:
+   - **Best:** run the command from a list of arguments, with no shell, if your tool can.
+   - **Otherwise:** type it in a shell only if every character of both paths is an ASCII letter, a digit, a space or one of `_ . - / \ :`, and put each path in single quotes, as above.
+   - **If a path has any other character,** do not run it in a shell. Tell the user, and ask them to run the command themselves or to pick a folder whose path uses only those characters.
 
    If this skill's files are not on disk (some marketplaces deliver scripts inline), write `scripts/scan.py` to a temporary file, run it from there with the same arguments, then delete it.
 
