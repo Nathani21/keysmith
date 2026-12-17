@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-import scan
+import scan_js
+import scan_python as scan
 
 
 def write(path: Path, text: str = "x = 1\n") -> Path:
@@ -23,19 +24,29 @@ def fake_rule(name, language, text):
 
 
 @pytest.mark.parametrize(
-    "name, expected",
+    "name, python, js",
     [
-        ("app.py", "python"),
-        ("APP.PY", "python"),
-        ("index.js", "javascript"),
-        ("server.mjs", "javascript"),
-        ("view.tsx", "typescript"),
-        ("notes.md", None),
-        ("Makefile", None),
+        ("app.py", "python", None),
+        ("APP.PY", "python", None),
+        ("index.js", None, "javascript"),
+        ("server.mjs", None, "javascript"),
+        ("view.tsx", None, "typescript"),
+        ("notes.md", None, None),
+        ("Makefile", None, None),
     ],
 )
-def test_language_for(name, expected):
-    assert scan.language_for(Path(name)) == expected
+def test_each_script_reads_only_its_languages(name, python, js):
+    assert scan.language_for(Path(name)) == python
+    assert scan_js.language_for(Path(name)) == js
+
+
+def test_scripts_leave_other_languages_alone(tmp_path):
+    write(tmp_path / "a.py", "FLAG\n")
+    write(tmp_path / "b.js", "FLAG\n")
+    py = scan.scan_path(tmp_path, rules=[fake_rule])
+    js = scan_js.scan_path(tmp_path, rules=[fake_rule])
+    assert [f.path for f in py.findings] == ["a.py"]
+    assert [f.path for f in js.findings] == ["b.js"]
 
 
 def test_skips_dependency_and_cache_folders(tmp_path):
@@ -56,10 +67,10 @@ def test_ignores_unknown_extensions(tmp_path):
 
 def test_skips_large_files(tmp_path, monkeypatch):
     monkeypatch.setattr(scan, "MAX_FILE_BYTES", 10)
-    write(tmp_path / "big.js", "x" * 11)
+    write(tmp_path / "big.py", "x" * 11)
     result = scan.scan_path(tmp_path, rules=[fake_rule])
     assert result.files_scanned == 0
-    assert result.skipped[0]["path"] == "big.js"
+    assert result.skipped[0]["path"] == "big.py"
     assert result.skipped[0]["reason"].startswith("too large")
 
 
@@ -120,6 +131,8 @@ def test_json_report_shape(tmp_path):
     report = json.loads(scan.to_json(scan.scan_path(tmp_path, rules=[fake_rule])))
     assert report["tool"] == "keysmith"
     assert report["version"] == scan.VERSION
+    assert report["scanner"] == "scan_python.py"
+    assert report["languages"] == ["python"]
     assert report["files_scanned"] == 1
     assert report["findings"][0] == {
         "rule": "KS000",
@@ -136,7 +149,7 @@ def test_text_report_summary(tmp_path):
     write(tmp_path / "a.py", "FLAG\n")
     text = scan.to_text(scan.scan_path(tmp_path, rules=[fake_rule]))
     assert "a.py:1: [low] KS000 test rule" in text
-    assert text.endswith("1 files scanned, 1 finding")
+    assert text.endswith("scan_python.py 0.3.0: 1 files scanned, 1 finding")
 
 
 def test_main_exit_codes(tmp_path, monkeypatch, capsys):
@@ -151,19 +164,3 @@ def test_main_exit_codes(tmp_path, monkeypatch, capsys):
 
     assert scan.main([str(tmp_path / "missing")]) == 2
     assert "no such file or folder" in capsys.readouterr().err
-
-
-def test_script_uses_only_the_standard_library():
-    tree = ast.parse(Path(scan.__file__).read_text(encoding="utf-8"))
-    imported = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            imported.add((node.module or "").split(".")[0])
-    third_party = {name for name in imported if name not in sys.stdlib_module_names}
-    assert third_party == set()
-
-
-def test_script_stays_under_agensi_size_guideline():
-    assert Path(scan.__file__).stat().st_size < 20_000

@@ -11,27 +11,37 @@ reviews:
     drafts: false
   path_filters:
     - "!**/*.png"
+    # Generated from src/ by build.py; review src/ instead. CI checks they match.
+    - "!skill/scripts/scan_*.py"
   path_instructions:
-    - path: "skill/scripts/**"
+    - path: "src/**"
       instructions: >-
-        Shipped to buyers on Agensi. Each script runs alone from a temporary
-        file, so it must stay one self-contained file using only the Python
-        standard library, under 20 KB. Never execute or import the code being
-        scanned, never use the network, never follow symlinks, never print
-        absolute paths. Every rule needs tests with a vulnerable sample and a
-        safe look-alike that must not be flagged.
+        Source of the scanner scripts shipped to buyers on Agensi. build.py joins
+        these modules into self-contained files in skill/scripts/, each run alone
+        from a temporary file, so: Python standard library only, imports at the
+        top of each module, unique top-level names across a script's modules,
+        Python 3.9 syntax. Never execute or import the code being scanned, never
+        use the network, never follow symlinks, never print absolute paths. Every
+        rule needs tests with a vulnerable sample and a safe look-alike that must
+        not be flagged.
+    - path: "build.py"
+      instructions: >-
+        Builds the shipped scripts. Output must be deterministic, and --check must
+        fail when a shipped script differs from what src/ produces or exceeds
+        20,000 bytes (Agensi's script review guideline).
     - path: "skill/**/*.md"
       instructions: >-
-        Instructions read by AI agents and buyers. Check every claim against
-        scan.py: rule IDs, severities, exit codes and limits must match the
-        code. Fix advice must be current best practice (Argon2id, scrypt or
+        Instructions read by AI agents and buyers. Check every claim against the
+        code in src/: rule IDs, severities, exit codes, script names and limits
+        must match. Fix advice must be current best practice (Argon2id, scrypt or
         bcrypt for passwords; AES-GCM or ChaCha20-Poly1305; the secrets module
         or crypto.randomBytes for tokens).
     - path: "tests/**"
       instructions: >-
         Tests must not use the network. Tests that create or change files
         must do so inside tmp_path. Reading the repo's own checked-in files
-        (skill/, tests/) is allowed: that is how SKILL.md is checked.
+        (skill/, src/, tests/) is allowed: that is how SKILL.md and the
+        shipped scripts are checked.
     - path: ".github/workflows/**"
       instructions: >-
         The job must stay named "test", because branch protection requires

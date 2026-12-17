@@ -1,0 +1,108 @@
+"""The shipped scripts are built from src/ and must work alone, as Agensi runs them."""
+
+import ast
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import build
+
+SCRIPTS = sorted(build.TARGETS)
+
+
+def test_shipped_scripts_match_src():
+    """CI fails if someone edits src/ (or a shipped script) without rebuilding."""
+    for script, target in build.TARGETS.items():
+        shipped = (build.OUT / script).read_bytes().decode("utf-8").replace("\r\n", "\n")
+        assert shipped == build.build_script(script, target), f"run `python build.py` ({script})"
+
+
+def test_check_mode_passes_on_a_clean_tree(capsys):
+    assert build.main(["--check"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_script_stays_under_agensi_size_guideline(script):
+    assert (build.OUT / script).stat().st_size < build.MAX_SCRIPT_BYTES
+
+
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_script_uses_only_the_standard_library(script):
+    tree = ast.parse((build.OUT / script).read_text(encoding="utf-8"))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.add((node.module or "").split(".")[0])
+    assert {name for name in imported if name not in sys.stdlib_module_names} == set()
+
+
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_script_parses_as_python_3_9(script):
+    ast.parse((build.OUT / script).read_text(encoding="utf-8"), feature_version=(3, 9))
+
+
+@pytest.mark.parametrize(
+    "script, filename, source, path",
+    [
+        ("scan_python.py", "auth.py", "import hashlib\nx = hashlib.md5(password)\n", "auth.py"),
+        ("scan_js.py", "auth.js", "const h = md5(password);\n", "auth.js"),
+    ],
+)
+def test_script_runs_alone_from_a_temporary_file(tmp_path, script, filename, source, path):
+    """Copy one script into an empty folder and run it in isolated mode (-I), like
+    Agensi does: it must not need src/, the other script or anything installed."""
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    shutil.copy(build.OUT / script, alone / "tmp_skill_script.py")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / filename).write_text(source, encoding="utf-8")
+    (project / "other.txt").write_text("not code", encoding="utf-8")
+    completed = subprocess.run(
+        [sys.executable, "-I", str(alone / "tmp_skill_script.py"), str(project), "--format", "json"],
+        capture_output=True, text=True, cwd=alone, timeout=60,
+    )
+    assert completed.returncode == 1, completed.stderr
+    report = json.loads(completed.stdout)
+    assert report["scanner"] == script
+    assert [(f["rule"], f["path"]) for f in report["findings"]] == [("KS001", path)]
+
+
+def test_build_rejects_third_party_imports(tmp_path, monkeypatch):
+    (tmp_path / "bad.py").write_text('"""x"""\nimport requests\n', encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    with pytest.raises(build.BuildError, match="not in the standard library"):
+        build.split_module("bad")
+
+
+def test_build_rejects_clashing_names(tmp_path, monkeypatch):
+    (tmp_path / "one.py").write_text("LIMIT = 1\n", encoding="utf-8")
+    (tmp_path / "two.py").write_text("LIMIT = 2\n", encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    with pytest.raises(build.BuildError, match="'LIMIT' is defined in both one and two"):
+        build.check_unique_names("scan_x.py", ["one", "two"])
+
+
+def test_build_drops_docstrings_and_src_imports_but_keeps_comments(tmp_path, monkeypatch):
+    (tmp_path / "core.py").write_text("X = 1\n", encoding="utf-8")
+    (tmp_path / "mod.py").write_text(
+        '"""Module docstring."""\n\nimport re\nfrom core import X\n\n# a comment\nY = X\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    plain, froms, body = build.split_module("mod")
+    assert plain == {"import re"}
+    assert froms == {}
+    assert body == "# a comment\nY = X"
+
+
+def test_every_src_module_is_shipped():
+    used = {name for target in build.TARGETS.values() for name in target["modules"]}
+    assert used == {p.stem for p in build.SRC.glob("*.py")}
