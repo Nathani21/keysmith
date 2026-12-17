@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """keysmith scanner: finds cryptography mistakes in source code.
 
-Standard library only, and a single file on purpose: Agensi runs each
-script alone from a temporary file, so it cannot import anything else
-from the skill package. Everything the scanner needs lives here.
+Standard library only, one self-contained file: Agensi runs each script
+alone from a temporary file.
 
 Usage:
     python scan.py <path> [--format text|json]
@@ -26,7 +25,7 @@ import re
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Optional, Sequence
+from typing import Callable, Iterator, Optional, Sequence
 
 VERSION = "0.2.0"
 
@@ -36,8 +35,7 @@ MAX_FILE_BYTES = 1_000_000
 # Bytes read to decide whether a file is binary.
 BINARY_SNIFF_BYTES = 8192
 
-# Folders that hold dependencies, build output or tool caches, not the
-# project's own code.
+# Dependency, build and cache folders: not the project's own code.
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__",
     ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
@@ -50,8 +48,6 @@ LANGUAGES = {
     ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
     ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "typescript",
 }
-
-SEVERITIES = ("critical", "high", "medium", "low")
 
 
 @dataclass(frozen=True)
@@ -75,10 +71,7 @@ class ScanResult:
     skipped: list = field(default_factory=list)
 
 
-# A rule receives (relative path, language, file text) and yields findings.
-Rule = Callable[[str, str, str], Iterable[Finding]]
-
-# Every rule registered with @rule, in ID order.
+# Every @rule, in ID order. A rule takes (path, language, text) and yields Findings.
 RULES: list = []
 
 # Longest snippet shown in a report; longer lines are cut.
@@ -125,7 +118,7 @@ def parse_python(text: str) -> ast.Module:
     return ast.parse(text)
 
 
-# --- Names that look like passwords -----------------------------------------
+# --- Names that look like passwords ---
 
 PASSWORD_WORDS = frozenset({"password", "passwd", "passphrase", "pwd", "pw", "pass"})
 
@@ -169,7 +162,7 @@ def node_mentions_password(node: ast.AST) -> bool:
     return False
 
 
-# --- KS001: weak password hashing ---------------------------------------------
+# --- KS001: weak password hashing ---
 
 KS001_MESSAGE = "fast hash ({algo}) applied to a password; use Argon2id, scrypt or bcrypt"
 
@@ -228,7 +221,9 @@ def _new_algorithm(call: ast.Call) -> tuple:
         elif keyword.arg in ("data", "string"):
             data.append(keyword.value)
     if isinstance(name_node, ast.Constant) and isinstance(name_node.value, str):
-        algo = name_node.value.lower().replace("-", "")
+        algo = name_node.value.lower()
+        # 'SHA-256' -> sha256, 'sha3-256' -> sha3_256
+        algo = algo.replace("-", "_") if algo.startswith("sha3") else algo.replace("-", "")
         if algo in FAST_HASHES:
             return algo, data
     return None, []
@@ -263,15 +258,23 @@ def _assigned_names(node: ast.AST) -> list:
     targets = []
     if isinstance(node, ast.Assign):
         targets = node.targets
-    elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor)):
+    elif isinstance(node, ast.AnnAssign):
+        targets = [node.target] if node.value is not None else []  # "h: T" binds nothing
+    elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor)):
         targets = [node.target]
     elif isinstance(node, ast.withitem) and node.optional_vars is not None:
         targets = [node.optional_vars]
     elif isinstance(node, ast.NamedExpr):
         targets = [node.target]
-    names = []
-    for target in targets:
-        names.extend(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+    names, stack = [], list(targets)
+    while stack:  # only real bindings: x, (x, y), [x, *y]; not a[i] or obj.attr
+        target = stack.pop()
+        if isinstance(target, ast.Name):
+            names.append(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            stack.extend(target.elts)
+        elif isinstance(target, ast.Starred):
+            stack.append(target.value)
     return names
 
 
@@ -303,7 +306,7 @@ def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, lines: list)
                 continue
             value = getattr(node, "value", None)
             algo = None
-            if isinstance(node, ast.Assign) and isinstance(value, ast.Call):
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(value, ast.Call):
                 algo, _ = _python_hash_call(value, env)
             for local in _assigned_names(node):
                 env.pop(local, None)

@@ -235,6 +235,43 @@ def test_js_arguments_stop_at_the_matching_parenthesis(tmp_path):
     assert ks001(tmp_path, "a.js", source) == []
 
 
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("import hashlib\nx = hashlib.new('sha3-256', password)\n", [(2, "sha3_256")]),
+        ("import hashlib\nx = hashlib.new(name='SHA3-512', data=password)\n", [(2, "sha3_512")]),
+        ("from hashlib import new\nx = new('sha3_256', password)\n", [(2, "sha3_256")]),
+        ("import hashlib\nx = hashlib.new('SHA-1', password)\n", [(2, "sha1")]),
+        # an annotation without a value does not rebind h
+        ("import hashlib\nh = hashlib.sha256()\nh: object\nh.update(password)\n", [(4, "sha256")]),
+        # an annotated assignment creates a hash object like a plain one
+        ("import hashlib\nh: object = hashlib.sha256()\nh.update(password)\n", [(3, "sha256")]),
+        # names read inside a subscript target are not reassigned
+        (
+            "import hashlib\ncache = {}\ncache[hashlib.sha256(b'x').digest()] = 1\n"
+            "y = hashlib.sha256(password)\n",
+            [(4, "sha256")],
+        ),
+        # walrus creates a hash object too
+        ("import hashlib\nif (h := hashlib.md5()):\n    h.update(password)\n", [(3, "md5")]),
+    ],
+)
+def test_python_review_round_two_forms_are_flagged(tmp_path, source, expected):
+    assert ks001(tmp_path, "auth.py", source) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # tuple unpacking still rebinds every name in it
+        "import hashlib\nh = hashlib.sha256()\nh, k = {}, 1\nh.update(password=password)\n",
+        "import hashlib\nh = hashlib.sha256()\nfor h in []:\n    pass\nh.update(password=password)\n",
+    ],
+)
+def test_python_unpacking_still_rebinds(tmp_path, source):
+    assert ks001(tmp_path, "safe.py", source) == []
+
+
 def test_many_findings_in_one_file_stay_fast():
     """Times the rule itself, not the disk: antivirus software (Windows Defender)
     can spend many seconds inspecting a freshly written .js file on first read."""
