@@ -138,3 +138,26 @@ def test_check_counts_the_bytes_on_disk(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(build, "MAX_SCRIPT_BYTES", lf_size + 1)
     assert build.main(["--check"]) == 1
     assert "on disk" in capsys.readouterr().err
+
+
+def test_build_rejects_a_definition_that_shadows_another_modules_import(tmp_path, monkeypatch):
+    (tmp_path / "core.py").write_text("import re\nX = re.compile('x')\n", encoding="utf-8")
+    (tmp_path / "rule.py").write_text("def re(text):\n    return text\n", encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    with pytest.raises(build.BuildError, match="'re' is defined in both core and rule"):
+        build.check_unique_names("scan_x.py", ["core", "rule"])
+
+
+def test_build_accepts_the_same_import_in_two_modules(tmp_path, monkeypatch):
+    (tmp_path / "one.py").write_text("import re\nfrom typing import Iterator\n", encoding="utf-8")
+    (tmp_path / "two.py").write_text("import re\nfrom typing import Iterator\n", encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    build.check_unique_names("scan_x.py", ["one", "two"])
+
+
+def test_build_rejects_two_different_imports_under_one_name(tmp_path, monkeypatch):
+    (tmp_path / "one.py").write_text("from os import path\n", encoding="utf-8")
+    (tmp_path / "two.py").write_text("from sys import path\n", encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    with pytest.raises(build.BuildError, match="'path' is defined in both"):
+        build.check_unique_names("scan_x.py", ["one", "two"])

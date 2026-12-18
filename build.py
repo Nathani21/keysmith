@@ -159,23 +159,35 @@ def build_script(script: str, target: dict) -> str:
 
 
 def check_unique_names(script: str, modules: list) -> None:
-    """Two modules defining the same top-level name would silently clash."""
-    seen = {}
+    """Two modules binding the same top-level name would silently clash in one
+    script. The same import in two modules (both `import re`) is fine."""
+    seen = {}  # name -> (module, what binds it)
     for name in modules:
         tree = ast.parse((SRC / f"{name}.py").read_text(encoding="utf-8"))
         for node in tree.body:
+            bindings = []
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                defined = [node.name]
+                bindings = [(node.name, "definition")]
             elif isinstance(node, ast.Assign):
-                defined = bound_names(node.targets)
+                bindings = [(n, "definition") for n in bound_names(node.targets)]
             elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-                defined = bound_names([node.target])
-            else:
-                continue
-            for item in defined:
-                if item in seen and seen[item] != name:
-                    raise BuildError(f"{script}: {item!r} is defined in both {seen[item]} and {name}")
-                seen[item] = name
+                bindings = [(n, "definition") for n in bound_names([node.target])]
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    local = alias.asname or alias.name.split(".")[0]
+                    bindings.append((local, f"import {alias.name}"))
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if module == "__future__" or (SRC / f"{module}.py").is_file():
+                    continue  # src/ imports name objects that another module defines
+                for alias in node.names:
+                    bindings.append((alias.asname or alias.name, f"from {module} import {alias.name}"))
+            for item, what in bindings:
+                if item in seen and seen[item][0] != name:
+                    other, other_what = seen[item]
+                    if not (what == other_what and what != "definition"):
+                        raise BuildError(f"{script}: {item!r} is defined in both {other} and {name}")
+                seen.setdefault(item, (name, what))
 
 
 def bound_names(targets: list) -> list:
