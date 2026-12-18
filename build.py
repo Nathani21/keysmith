@@ -108,7 +108,14 @@ def split_module(name: str) -> tuple:
             if module == "__future__":
                 pass
             elif (SRC / f"{module}.py").is_file():
-                pass  # another src/ module: its names are already in the script
+                # another src/ module: its names are already in the script, so
+                # an alias would leave the new name undefined
+                for alias in node.names:
+                    if alias.asname:
+                        raise BuildError(
+                            f"{path.name}: 'from {module} import {alias.name} as {alias.asname}': "
+                            "import src/ names without 'as'"
+                        )
             else:
                 check_stdlib(module, path)
                 for alias in node.names:
@@ -160,15 +167,29 @@ def check_unique_names(script: str, modules: list) -> None:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 defined = [node.name]
             elif isinstance(node, ast.Assign):
-                defined = [t.id for t in node.targets if isinstance(t, ast.Name)]
-            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                defined = [node.target.id]
+                defined = bound_names(node.targets)
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                defined = bound_names([node.target])
             else:
                 continue
             for item in defined:
                 if item in seen and seen[item] != name:
                     raise BuildError(f"{script}: {item!r} is defined in both {seen[item]} and {name}")
                 seen[item] = name
+
+
+def bound_names(targets: list) -> list:
+    """Names bound by assignment targets, including x, y = ... and [a, *b] = ..."""
+    names, stack = [], list(targets)
+    while stack:
+        target = stack.pop()
+        if isinstance(target, ast.Name):
+            names.append(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            stack.extend(target.elts)
+        elif isinstance(target, ast.Starred):
+            stack.append(target.value)
+    return names
 
 
 def main(argv: list | None = None) -> int:
@@ -182,7 +203,11 @@ def main(argv: list | None = None) -> int:
         if len(text.encode("utf-8")) > MAX_SCRIPT_BYTES:
             too_big.append(f"{script}: {len(text.encode('utf-8'))} bytes")
         if args.check:
-            current = path.read_bytes().decode("utf-8").replace("\r\n", "\n") if path.exists() else None
+            raw = path.read_bytes() if path.exists() else None
+            if raw is not None and len(raw) > MAX_SCRIPT_BYTES:
+                # CRLF line endings make the file on disk bigger than the build
+                too_big.append(f"{script} on disk: {len(raw)} bytes")
+            current = raw.decode("utf-8").replace("\r\n", "\n") if raw is not None else None
             if current != text:
                 stale.append(script)
         else:

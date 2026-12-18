@@ -106,3 +106,35 @@ def test_build_drops_docstrings_and_src_imports_but_keeps_comments(tmp_path, mon
 def test_every_src_module_is_shipped():
     used = {name for target in build.TARGETS.values() for name in target["modules"]}
     assert used == {p.stem for p in build.SRC.glob("*.py")}
+
+
+def test_build_rejects_aliased_src_imports(tmp_path, monkeypatch):
+    (tmp_path / "names.py").write_text("def mentions_password(s):\n    return s\n", encoding="utf-8")
+    (tmp_path / "rule.py").write_text("from names import mentions_password as mp\nx = mp\n", encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    with pytest.raises(build.BuildError, match="without 'as'"):
+        build.split_module("rule")
+
+
+@pytest.mark.parametrize(
+    "first",
+    ["LIMIT, OTHER = (1, 2)\n", "[LIMIT, *REST] = [1, 2]\n", "LIMIT: int = 1\n", "(A, (B, LIMIT)) = 1, (2, 3)\n"],
+)
+def test_build_rejects_clashes_hidden_in_unpacking(tmp_path, monkeypatch, first):
+    (tmp_path / "one.py").write_text(first, encoding="utf-8")
+    (tmp_path / "two.py").write_text("LIMIT = 3\n", encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    with pytest.raises(build.BuildError, match="'LIMIT' is defined in both"):
+        build.check_unique_names("scan_x.py", ["one", "two"])
+
+
+def test_check_counts_the_bytes_on_disk(tmp_path, monkeypatch, capsys):
+    """A script under the limit with LF can go over it with CRLF line endings."""
+    monkeypatch.setattr(build, "OUT", tmp_path)
+    for script, target in build.TARGETS.items():
+        text = build.build_script(script, target)
+        (tmp_path / script).write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    lf_size = max(len(build.build_script(s, t).encode("utf-8")) for s, t in build.TARGETS.items())
+    monkeypatch.setattr(build, "MAX_SCRIPT_BYTES", lf_size + 1)
+    assert build.main(["--check"]) == 1
+    assert "on disk" in capsys.readouterr().err
