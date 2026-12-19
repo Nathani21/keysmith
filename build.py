@@ -164,6 +164,10 @@ def check_unique_names(script: str, modules: list) -> None:
     seen = {}  # name -> every (module, what binds it) so far
     for name in modules:
         tree = ast.parse((SRC / f"{name}.py").read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.NamedExpr):
+                # `:=` can bind module names from inside any expression; simplest to forbid it
+                raise BuildError(f"src/{name}.py line {node.lineno}: ':=' is not allowed in src/")
         for node in tree.body:
             bindings = []
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):

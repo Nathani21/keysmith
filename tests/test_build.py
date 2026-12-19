@@ -208,3 +208,18 @@ def test_build_rejects_compound_statements_at_module_level(tmp_path, monkeypatch
     monkeypatch.setattr(build, "SRC", tmp_path)
     with pytest.raises(build.BuildError, match="only imports, definitions and plain assignments"):
         build.check_unique_names("scan_x.py", ["one"])
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "VALUE = (LIMIT := 1)\n",
+        "def f(x=(LIMIT := 1)):\n    return x\n",
+        "def f(items):\n    return [y for x in items if (y := x)]\n",
+    ],
+)
+def test_build_rejects_assignment_expressions(tmp_path, monkeypatch, source):
+    (tmp_path / "one.py").write_text(source, encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    with pytest.raises(build.BuildError, match="':=' is not allowed"):
+        build.check_unique_names("scan_x.py", ["one"])
