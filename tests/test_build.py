@@ -185,3 +185,26 @@ def test_build_rejects_an_alias_that_binds_a_submodule_to_a_package_name(tmp_pat
     monkeypatch.setattr(build, "SRC", tmp_path)
     with pytest.raises(build.BuildError, match="'os' is defined in both"):
         build.check_unique_names("scan_x.py", ["one", "two"])
+
+
+def test_build_accepts_two_spellings_of_the_same_import(tmp_path, monkeypatch):
+    (tmp_path / "one.py").write_text("import os.path as path\n", encoding="utf-8")
+    (tmp_path / "two.py").write_text("from os import path\n", encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    build.check_unique_names("scan_x.py", ["one", "two"])
+    build.check_unique_names("scan_x.py", ["two", "one"])
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "if True:\n    LIMIT = 1\n",
+        "try:\n    import re\nexcept ImportError:\n    re = None\n",
+        "for LIMIT in range(1):\n    pass\n",
+    ],
+)
+def test_build_rejects_compound_statements_at_module_level(tmp_path, monkeypatch, statement):
+    (tmp_path / "one.py").write_text(statement, encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    with pytest.raises(build.BuildError, match="only imports, definitions and plain assignments"):
+        build.check_unique_names("scan_x.py", ["one"])

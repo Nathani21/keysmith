@@ -177,13 +177,20 @@ def check_unique_names(script: str, modules: list) -> None:
                     # `import os.path` binds the package os; `import os.path as p` binds os.path
                     local = alias.asname or alias.name.split(".")[0]
                     bound = alias.name if alias.asname else alias.name.split(".")[0]
-                    bindings.append((local, f"import {bound}"))
+                    bindings.append((local, f"binds {bound}"))
             elif isinstance(node, ast.ImportFrom):
                 module = node.module or ""
                 if module == "__future__" or (SRC / f"{module}.py").is_file():
                     continue  # src/ imports name objects that another module defines
                 for alias in node.names:
-                    bindings.append((alias.asname or alias.name, f"from {module} import {alias.name}"))
+                    # `from os import path` binds os.path, like `import os.path as path`
+                    bindings.append((alias.asname or alias.name, f"binds {module}.{alias.name}"))
+            elif not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)):
+                # if/try/for/with at top level could bind names this check cannot see
+                raise BuildError(
+                    f"src/{name}.py line {node.lineno}: only imports, definitions and plain "
+                    "assignments are allowed at module level"
+                )
             for item, what in bindings:
                 for other, other_what in seen.get(item, []):
                     same_import = what == other_what and what != "definition"
