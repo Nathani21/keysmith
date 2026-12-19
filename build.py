@@ -161,7 +161,7 @@ def build_script(script: str, target: dict) -> str:
 def check_unique_names(script: str, modules: list) -> None:
     """Two modules binding the same top-level name would silently clash in one
     script. The same import in two modules (both `import re`) is fine."""
-    seen = {}  # name -> (module, what binds it)
+    seen = {}  # name -> every (module, what binds it) so far
     for name in modules:
         tree = ast.parse((SRC / f"{name}.py").read_text(encoding="utf-8"))
         for node in tree.body:
@@ -174,8 +174,10 @@ def check_unique_names(script: str, modules: list) -> None:
                 bindings = [(n, "definition") for n in bound_names([node.target])]
             elif isinstance(node, ast.Import):
                 for alias in node.names:
+                    # `import os.path` binds the package os; `import os.path as p` binds os.path
                     local = alias.asname or alias.name.split(".")[0]
-                    bindings.append((local, f"import {alias.name}"))
+                    bound = alias.name if alias.asname else alias.name.split(".")[0]
+                    bindings.append((local, f"import {bound}"))
             elif isinstance(node, ast.ImportFrom):
                 module = node.module or ""
                 if module == "__future__" or (SRC / f"{module}.py").is_file():
@@ -183,11 +185,11 @@ def check_unique_names(script: str, modules: list) -> None:
                 for alias in node.names:
                     bindings.append((alias.asname or alias.name, f"from {module} import {alias.name}"))
             for item, what in bindings:
-                if item in seen and seen[item][0] != name:
-                    other, other_what = seen[item]
-                    if not (what == other_what and what != "definition"):
+                for other, other_what in seen.get(item, []):
+                    same_import = what == other_what and what != "definition"
+                    if other != name and not same_import:
                         raise BuildError(f"{script}: {item!r} is defined in both {other} and {name}")
-                seen.setdefault(item, (name, what))
+                seen.setdefault(item, []).append((name, what))
 
 
 def bound_names(targets: list) -> list:

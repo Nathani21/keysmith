@@ -161,3 +161,27 @@ def test_build_rejects_two_different_imports_under_one_name(tmp_path, monkeypatc
     monkeypatch.setattr(build, "SRC", tmp_path)
     with pytest.raises(build.BuildError, match="'path' is defined in both"):
         build.check_unique_names("scan_x.py", ["one", "two"])
+
+
+def test_build_compares_every_binding_of_a_name(tmp_path, monkeypatch):
+    """one.py imports re and then shadows it; two.py imports re too."""
+    (tmp_path / "one.py").write_text("import re\n\ndef re(text):\n    return text\n", encoding="utf-8")
+    (tmp_path / "two.py").write_text("import re\nX = re.compile('x')\n", encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    with pytest.raises(build.BuildError, match="'re' is defined in both one and two"):
+        build.check_unique_names("scan_x.py", ["one", "two"])
+
+
+def test_build_accepts_imports_that_bind_the_same_package(tmp_path, monkeypatch):
+    (tmp_path / "one.py").write_text("import os\n", encoding="utf-8")
+    (tmp_path / "two.py").write_text("import os.path\n", encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    build.check_unique_names("scan_x.py", ["one", "two"])
+
+
+def test_build_rejects_an_alias_that_binds_a_submodule_to_a_package_name(tmp_path, monkeypatch):
+    (tmp_path / "one.py").write_text("import os.path\n", encoding="utf-8")
+    (tmp_path / "two.py").write_text("import os.path as os\n", encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    with pytest.raises(build.BuildError, match="'os' is defined in both"):
+        build.check_unique_names("scan_x.py", ["one", "two"])
