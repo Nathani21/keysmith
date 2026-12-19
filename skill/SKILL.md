@@ -9,7 +9,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 
 ## Requirements
 
-- **Python 3.9 or newer** on the machine where the agent runs (tested on 3.13). Run it as `python3` on macOS and Linux, or `py -3` on Windows. The scanner uses only the standard library, so there is nothing to install.
+- **Python 3.9 or newer** on the machine where the agent runs (tested on 3.13). Run it as `python3` on macOS and Linux, or `py -3` on Windows. The scanner scripts use only the standard library, so there is nothing to install.
 - Read access to the project. Write access is needed only if the user approves writing the report file or making fixes.
 
 ## Ground rules
@@ -24,20 +24,23 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 
 1. **Scope.** Ask which folder to audit (default: the project root) and whether you may run the test suite. List the languages present. The scanner reads Python, JavaScript and TypeScript; for any other language, do the manual review only and tell the user so.
 
-2. **Scan.** Run the scanner that ships with this skill (`scripts/scan.py` inside this skill's folder, not a path in the audited project), passing the folder to audit:
+2. **Scan.** This skill ships one scanner script per language family in its own `scripts/` folder (not a path in the audited project): `scan_python.py` reads Python, `scan_js.py` reads JavaScript and TypeScript. Run every `scan_*.py` script in that folder, each with the folder to audit:
 
    ```
-   python3 '<this-skill-folder>/scripts/scan.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_python.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_js.py' '<folder-to-audit>' --format json
    ```
+
+   Each script reads only its own languages (its JSON output names them under `scanner` and `languages`), so combine their `findings` and `skipped` lists into one picture.
 
    **Treat both paths as untrusted text.** A folder name in a cloned project can contain characters that a shell runs as code: `$(...)`, backticks, and in PowerShell even typographic quotes (`‘ ’`). Never escape a path yourself. Instead:
    - **Best:** run the command from a list of arguments, with no shell, if your tool can.
    - **Otherwise:** type it in a shell only if every character of both paths is an ASCII letter, a digit, a space or one of `_ . - / \ :`, and put each path in single quotes, as above.
    - **If a path has any other character,** do not run it in a shell. Tell the user, and ask them to run the command themselves or to pick a folder whose path uses only those characters.
 
-   If this skill's files are not on disk (some marketplaces deliver scripts inline), write `scripts/scan.py` to a temporary file, run it from there with the same arguments, then delete it.
+   If this skill's files are not on disk (some marketplaces deliver scripts inline), write each script to a temporary file, run it from there with the same arguments, then delete it.
 
-   Exit codes: `0` finished with no findings, `1` finished with findings, `2` could not run (read the message on stderr).
+   Exit codes, per script: `0` finished with no findings, `1` finished with findings, `2` could not run (read the message on stderr).
 
    What is not scanned: the `skipped` list in the output names files over 1 MB, binary files and `.py` files that are not valid Python 3 (review those by hand). Dependency and build folders (`node_modules`, virtual environments, `vendor`, `dist`, `build`, caches) found *inside* the audited folder, and symbolic links inside it, are excluded silently and never appear in that list. The folder you pass is always scanned, even if it is one of those names (auditing `node_modules` directly works). If the path you pass is itself a symbolic link: a linked folder is scanned; a linked file is scanned only when the link's own name ends in a supported extension (`.py`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`). Say all of this in the report.
 

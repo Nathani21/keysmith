@@ -1,7 +1,11 @@
 import re
 from pathlib import Path
 
-import scan
+import build
+import scan_js
+import scan_python
+
+SCRIPTS = [scan_python, scan_js]
 
 SKILL_DIR = Path(__file__).resolve().parent.parent / "skill"
 SKILL_MD = SKILL_DIR / "SKILL.md"
@@ -31,10 +35,12 @@ def test_description_fits_skill_limits():
     assert "<" not in description and ">" not in description
 
 
-def test_referenced_script_exists():
+def test_skill_md_names_exactly_the_built_scripts():
     _, body = read_frontmatter()
-    assert "scripts/scan.py" in body
-    assert (SKILL_DIR / "scripts" / "scan.py").is_file()
+    named = set(re.findall(r"scripts/(scan_\w+\.py)", body))
+    assert named == set(build.TARGETS)
+    for script in named:
+        assert (SKILL_DIR / "scripts" / script).is_file()
 
 
 def test_checklist_lists_every_planned_rule_once():
@@ -49,13 +55,13 @@ def scanner_column():
 
 
 def test_scanner_column_matches_registered_rules():
-    """A row says "scanner" exactly when scan.py has that rule."""
+    """A row says "scanner" exactly when a shipped script has that rule."""
     marked = {rule_id for rule_id, value in scanner_column().items() if value == "scanner"}
-    assert marked == {r.rule_id for r in scan.RULES}
+    assert marked == {r.rule_id for script in SCRIPTS for r in script.RULES}
 
 
 def test_every_scanner_rule_has_a_reference():
-    for r in scan.RULES:
+    for r in {r for script in SCRIPTS for r in script.RULES}:
         reference = SKILL_DIR / "references" / f"{r.rule_id}.md"
         assert reference.is_file(), reference
         text = reference.read_text(encoding="utf-8")
@@ -67,7 +73,8 @@ def test_exit_codes_match_the_scanner_docstring():
     _, body = read_frontmatter()
     for code in ("`0` finished with no findings", "`1` finished with findings", "`2` could not run"):
         assert code in body
-    doc = scan.__doc__
-    assert "0  scan finished, no findings" in doc
-    assert "1  scan finished, findings reported" in doc
-    assert "2  the scan could not run" in doc
+    for script in SCRIPTS:
+        doc = script.__doc__
+        assert "0  scan finished, no findings" in doc
+        assert "1  scan finished, findings reported" in doc
+        assert "2  the scan could not run" in doc

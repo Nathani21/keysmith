@@ -4,13 +4,15 @@ from pathlib import Path
 
 import pytest
 
-import scan
+import scan_js
+import scan_python as scan
 
 
 def ks001(tmp_path: Path, filename: str, source: str) -> list:
     """Scan one file with KS001 only and return (line, algorithm) pairs."""
     (tmp_path / filename).write_text(source, encoding="utf-8")
-    result = scan.scan_path(tmp_path / filename, rules=[scan.ks001_weak_password_hashing])
+    script = scan if filename.endswith(".py") else scan_js
+    result = script.scan_path(tmp_path / filename, rules=[script.ks001_weak_password_hashing])
     return [(f.line, f.message.split("(")[1].split(")")[0]) for f in result.findings]
 
 
@@ -146,8 +148,9 @@ def test_long_snippets_are_cut(tmp_path):
     assert snippet.endswith("...")
 
 
-def test_rules_are_registered_in_id_order():
-    ids = [r.rule_id for r in scan.RULES]
+@pytest.mark.parametrize("script", [scan, scan_js])
+def test_rules_are_registered_in_id_order(script):
+    ids = [r.rule_id for r in script.RULES]
     assert ids == sorted(ids)
     assert "KS001" in ids
 
@@ -279,7 +282,7 @@ def test_many_findings_in_one_file_stay_fast():
 
     text = "const h = md5(password);\n" * 20_000
     started = time.perf_counter()
-    findings = list(scan.ks001_weak_password_hashing("big.js", "javascript", text))
+    findings = list(scan_js.ks001_weak_password_hashing("big.js", "javascript", text))
     elapsed = time.perf_counter() - started
     assert len(findings) == 20_000
     assert elapsed < 5
