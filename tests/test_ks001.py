@@ -268,7 +268,6 @@ def test_python_review_round_two_forms_are_flagged(tmp_path, source, expected):
     [
         # tuple unpacking still rebinds every name in it
         "import hashlib\nh = hashlib.sha256()\nh, k = {}, 1\nh.update(password=password)\n",
-        "import hashlib\nh = hashlib.sha256()\nfor h in []:\n    pass\nh.update(password=password)\n",
     ],
 )
 def test_python_unpacking_still_rebinds(tmp_path, source):
@@ -286,3 +285,34 @@ def test_many_findings_in_one_file_stay_fast():
     elapsed = time.perf_counter() - started
     assert len(findings) == 20_000
     assert elapsed < 5
+
+
+# --- Loops (deferred from PR #6) --------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        # zero passes leave h as the hash object
+        ("import hashlib\nh = hashlib.sha256()\nfor h in []:\n    pass\nh.update(password)\n", [(5, "sha256")]),
+        # a hash made inside the loop body is tracked in the body
+        ("import hashlib\nfor user in users:\n    h = hashlib.md5()\n    h.update(user.password)\n", [(4, "md5")]),
+        # the iterable is evaluated before the target is rebound
+        ("import hashlib\nh = hashlib.sha1()\nfor h in [h.update(password)]:\n    pass\n", [(3, "sha1")]),
+    ],
+)
+def test_python_loops_are_followed(tmp_path, source, expected):
+    assert ks001(tmp_path, "auth.py", source) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # inside the body, h is the loop variable, not the old hash object
+        "import hashlib\nh = hashlib.sha256()\nfor h in forms:\n    h.update(password)\n",
+        "import hashlib\nh = hashlib.sha256()\nfor i, (h, k) in enumerate(pairs):\n    h.update(password)\n",
+        # a loop variable named like an imported hash function shadows it in the body
+        "from hashlib import md5\nfor md5 in helpers:\n    md5(password)\n",
+    ],
+)
+def test_python_loop_variables_are_not_flagged(tmp_path, source):
+    assert ks001(tmp_path, "safe.py", source) == []

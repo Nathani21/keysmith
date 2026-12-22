@@ -96,20 +96,25 @@ def _python_hash_call(call: ast.Call, env: dict) -> tuple:
 
 
 def _assigned_names(node: ast.AST) -> list:
-    """Plain names (re)bound by an assignment, loop or with statement."""
+    """Plain names (re)bound by an assignment, augmented assignment or with statement."""
     targets = []
     if isinstance(node, ast.Assign):
         targets = node.targets
     elif isinstance(node, ast.AnnAssign):
         targets = [node.target] if node.value is not None else []  # "h: T" binds nothing
-    elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor)):
+    elif isinstance(node, ast.AugAssign):
         targets = [node.target]
     elif isinstance(node, ast.withitem) and node.optional_vars is not None:
         targets = [node.optional_vars]
     elif isinstance(node, ast.NamedExpr):
         targets = [node.target]
+    return _target_names(targets)
+
+
+def _target_names(targets: list) -> list:
+    """Names bound by assignment targets: x, (x, y), [x, *y]; not a[i] or obj.attr."""
     names, stack = [], list(targets)
-    while stack:  # only real bindings: x, (x, y), [x, *y]; not a[i] or obj.attr
+    while stack:
         target = stack.pop()
         if isinstance(target, ast.Name):
             names.append(target.id)
@@ -129,14 +134,31 @@ def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, lines: list)
         for arg in params.posonlyargs + params.args + params.kwonlyargs + [params.vararg, params.kwarg]:
             if arg is not None:
                 env.pop(arg.arg, None)
-    events = []
+    events, saved = [], {}
     for node in _scope_nodes(scope):
         if isinstance(node, ast.Call):
             events.append(((node.lineno, node.col_offset), 0, node))
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            # The target is bound after the iterable is evaluated, then rebound
+            # each pass; after the loop it may still hold its old value (zero passes).
+            events.append(((node.iter.end_lineno, node.iter.end_col_offset), 2, node))
+            events.append(((node.end_lineno, node.end_col_offset), 3, node))
         elif isinstance(node, (ast.Import, ast.ImportFrom)) or _assigned_names(node):
             end = (getattr(node, "end_lineno", 0) or 0, getattr(node, "end_col_offset", 0) or 0)
             events.append((end, 1, node))
     for _, kind, node in sorted(events, key=lambda e: (e[0], e[1])):
+        if kind == 2:  # loop starts: inside the body the target is the loop variable
+            saved[id(node)] = {}
+            for local in _target_names([node.target]):
+                saved[id(node)][local] = (env.pop(local, None), hash_vars.pop(local, None))
+            continue
+        if kind == 3:  # loop ends: a loop that never ran left the old binding in place
+            for local, (old_env, old_hash) in saved.pop(id(node), {}).items():
+                if old_env is not None and local not in env:
+                    env[local] = old_env
+                if old_hash is not None and local not in hash_vars:
+                    hash_vars[local] = old_hash
+            continue
         if kind == 1:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 for local, bound in _import_bindings(node).items():
