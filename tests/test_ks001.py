@@ -316,3 +316,50 @@ def test_python_loops_are_followed(tmp_path, source, expected):
 )
 def test_python_loop_variables_are_not_flagged(tmp_path, source):
     assert ks001(tmp_path, "safe.py", source) == []
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        # nested loops ending at the same place close from the inside out
+        (
+            "import hashlib\nh = hashlib.sha256()\nfor h in [None]:\n    h = hashlib.md5()\n"
+            "    for h in []:\n        pass\nh.update(password)\n",
+            [(7, "md5")],
+        ),
+        # else runs after zero passes, with the old binding
+        (
+            "import hashlib\nh = hashlib.sha256()\nfor h in []:\n    pass\nelse:\n    h.update(password)\n",
+            [(6, "sha256")],
+        ),
+        # a target that repeats a name keeps the binding from before the loop
+        ("import hashlib\nh = hashlib.sha256()\nfor h, h in []:\n    pass\nh.update(password)\n", [(5, "sha256")]),
+        # a comprehension over another name still uses the outer hash object
+        ("import hashlib\nh = hashlib.md5()\n[h.update(password) for _ in items]\n", [(3, "md5")]),
+        # the first iterable is evaluated outside the comprehension
+        ("import hashlib\nh = hashlib.md5()\n[h for h in [h.update(password)]]\n", [(3, "md5")]),
+        # the comprehension variable is gone afterwards
+        ("import hashlib\nh = hashlib.md5()\n[h for h in forms]\nh.update(password)\n", [(4, "md5")]),
+    ],
+)
+def test_python_nested_loops_else_and_comprehensions(tmp_path, source, expected):
+    assert ks001(tmp_path, "auth.py", source) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # the body rebinds h to something else, so the old hash does not come back
+        "import hashlib\nh = hashlib.sha256()\nfor h in [None]:\n    h = set()\nh.update(password)\n",
+        "from hashlib import md5\nfor md5 in [None]:\n    md5 = str\nmd5(password)\n",
+        # comprehension variables hide the outer hash object
+        "import hashlib\nh = hashlib.sha256()\n[h.update(password) for h in forms]\n",
+        "import hashlib\nh = hashlib.sha256()\n{k: h.update(password) for k, h in forms}\n",
+        "import hashlib\nh = hashlib.sha256()\n[x for h in forms for x in h.update(password)]\n",
+        "from hashlib import md5\n[md5(password) for md5 in helpers]\n",
+        # with ... as h rebinds h
+        "import hashlib\nh = hashlib.sha256()\nwith form() as h:\n    h.update(password)\n",
+    ],
+)
+def test_python_rebound_in_loops_and_comprehensions_is_not_flagged(tmp_path, source):
+    assert ks001(tmp_path, "safe.py", source) == []

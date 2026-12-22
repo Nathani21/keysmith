@@ -4,7 +4,7 @@ import ast
 from typing import Iterator
 
 from core import Finding, line_index, parse_python, rule, snippet_at
-from names import node_mentions_password
+from python_helpers import node_mentions_password
 
 KS001_MESSAGE = "fast hash ({algo}) applied to a password; use Argon2id, scrypt or bcrypt"
 
@@ -20,35 +20,48 @@ PYCRYPTO_HASHES = frozenset({"MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA51
 # hashlib.new and its aliases take the algorithm as an argument.
 HASHLIB_NEW = "new"
 
+# Prefix for a name bound to a hash object: "object:md5".
+OBJECT = "object:"
+
+# Event kinds, in the order they apply at one position.
+CALL, BIND, LOOP_START, LOOP_END = range(4)
+
 SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
-def _scope_nodes(scope: ast.AST) -> Iterator[ast.AST]:
-    """Nodes that belong to this scope, not to functions or classes inside it."""
-    stack = list(ast.iter_child_nodes(scope))
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _scope_nodes(scope: ast.AST) -> Iterator[tuple]:
+    """(node, hidden names) for this scope, not for functions or classes inside it.
+
+    Comprehension variables hide outer names, except in its first iterable.
+    """
+    stack = [(child, frozenset()) for child in ast.iter_child_nodes(scope)]
     while stack:
-        node = stack.pop()
-        yield node
-        if not isinstance(node, SCOPES):
-            stack.extend(ast.iter_child_nodes(node))
+        node, hidden = stack.pop()
+        yield node, hidden
+        if isinstance(node, COMPREHENSIONS):
+            first = node.generators[0].iter
+            inner = hidden.union(_target_names([g.target for g in node.generators]))
+            stack.append((first, hidden))
+            for child in ast.iter_child_nodes(node):
+                parts = ast.iter_child_nodes(child) if isinstance(child, ast.comprehension) else [child]
+                stack.extend((part, inner) for part in parts if part is not first)
+        elif not isinstance(node, SCOPES):
+            stack.extend((child, hidden) for child in ast.iter_child_nodes(node))
 
 
 def _import_bindings(node: ast.AST) -> dict:
     """Names an import statement binds: 'module', a hash name, HASHLIB_NEW or None."""
     bound = {}
-    if isinstance(node, ast.Import):
-        for alias in node.names:
-            local = alias.asname or alias.name.split(".")[0]
-            bound[local] = "module" if alias.name == "hashlib" else None
-    elif isinstance(node, ast.ImportFrom):
-        for alias in node.names:
-            local = alias.asname or alias.name
-            if node.module != "hashlib":
-                bound[local] = None
-            elif alias.name in FAST_HASHES or alias.name == HASHLIB_NEW:
-                bound[local] = alias.name
-            else:
-                bound[local] = None
+    for alias in node.names if isinstance(node, (ast.Import, ast.ImportFrom)) else []:
+        what = None
+        if isinstance(node, ast.Import):
+            what = "module" if alias.name == "hashlib" else None
+        elif node.module == "hashlib" and (alias.name in FAST_HASHES or alias.name == HASHLIB_NEW):
+            what = alias.name
+        bound[alias.asname or alias.name.split(".")[0]] = what
     return bound
 
 
@@ -96,17 +109,15 @@ def _python_hash_call(call: ast.Call, env: dict) -> tuple:
 
 
 def _assigned_names(node: ast.AST) -> list:
-    """Plain names (re)bound by an assignment, augmented assignment or with statement."""
+    """Plain names (re)bound by an assignment or with statement."""
     targets = []
     if isinstance(node, ast.Assign):
         targets = node.targets
-    elif isinstance(node, ast.AnnAssign):
-        targets = [node.target] if node.value is not None else []  # "h: T" binds nothing
-    elif isinstance(node, ast.AugAssign):
-        targets = [node.target]
-    elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+    elif isinstance(node, ast.withitem):
         targets = [node.optional_vars]
-    elif isinstance(node, ast.NamedExpr):
+    elif isinstance(node, (ast.AugAssign, ast.NamedExpr)) or (
+        isinstance(node, ast.AnnAssign) and node.value is not None  # "h: T" binds nothing
+    ):
         targets = [node.target]
     return _target_names(targets)
 
@@ -125,64 +136,66 @@ def _target_names(targets: list) -> list:
     return names
 
 
+def _end(node: ast.AST) -> tuple:
+    return node.end_lineno, node.end_col_offset
+
+
 def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, lines: list) -> Iterator[Finding]:
-    """Check one scope in source order; a hash binding ends when the name is reassigned."""
+    """Check one scope in source order; a hash binding ends when the name is reassigned.
+
+    env maps a name to 'module', a hash name, HASHLIB_NEW, or OBJECT + a hash
+    name for a hash object such as h = hashlib.md5().
+    """
     env = dict(inherited)
-    hash_vars = {}
     if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
         params = scope.args
         for arg in params.posonlyargs + params.args + params.kwonlyargs + [params.vararg, params.kwarg]:
             if arg is not None:
                 env.pop(arg.arg, None)
-    events, saved = [], {}
-    for node in _scope_nodes(scope):
+    events = []  # (position, kind, tie-break, node, hidden names)
+    for node, hidden in _scope_nodes(scope):
         if isinstance(node, ast.Call):
-            events.append(((node.lineno, node.col_offset), 0, node))
+            events.append(((node.lineno, node.col_offset), CALL, (), node, hidden))
         elif isinstance(node, (ast.For, ast.AsyncFor)):
-            # The target is bound after the iterable is evaluated, then rebound
-            # each pass; after the loop it may still hold its old value (zero passes).
-            events.append(((node.iter.end_lineno, node.iter.end_col_offset), 2, node))
-            events.append(((node.end_lineno, node.end_col_offset), 3, node))
+            events.append((_end(node.iter), LOOP_START, (), node, hidden))
+            inner_first = (-node.lineno, -node.col_offset)
+            events.append((_end(node.body[-1]), LOOP_END, inner_first, node, hidden))
         elif isinstance(node, (ast.Import, ast.ImportFrom)) or _assigned_names(node):
-            end = (getattr(node, "end_lineno", 0) or 0, getattr(node, "end_col_offset", 0) or 0)
-            events.append((end, 1, node))
-    for _, kind, node in sorted(events, key=lambda e: (e[0], e[1])):
-        if kind == 2:  # loop starts: inside the body the target is the loop variable
-            saved[id(node)] = {}
-            for local in _target_names([node.target]):
-                saved[id(node)][local] = (env.pop(local, None), hash_vars.pop(local, None))
+            place = node.optional_vars if isinstance(node, ast.withitem) else node
+            events.append((_end(place), BIND, (), node, hidden))
+    # What each open loop's variables were before it. The loop may run zero times,
+    # so they come back after the body, unless the body itself rebinds the name.
+    loops = []
+    for _, kind, _, node, hidden in sorted(events, key=lambda e: e[:3]):
+        if kind == LOOP_START:
+            targets = set(_target_names([node.target]))
+            loops.append({t: env.pop(t) for t in targets if t in env})
             continue
-        if kind == 3:  # loop ends: a loop that never ran left the old binding in place
-            for local, (old_env, old_hash) in saved.pop(id(node), {}).items():
-                if old_env is not None and local not in env:
-                    env[local] = old_env
-                if old_hash is not None and local not in hash_vars:
-                    hash_vars[local] = old_hash
+        if kind == LOOP_END:
+            env.update(loops.pop())
             continue
-        if kind == 1:
+        visible = {k: v for k, v in env.items() if k not in hidden} if hidden else env
+        if kind == BIND:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
-                for local, bound in _import_bindings(node).items():
-                    hash_vars.pop(local, None)
-                    if bound is None:
-                        env.pop(local, None)
-                    else:
-                        env[local] = bound
-                continue
-            value = getattr(node, "value", None)
-            algo = None
-            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(value, ast.Call):
-                algo, _ = _python_hash_call(value, env)
-            for local in _assigned_names(node):
+                bindings = _import_bindings(node)
+            else:
+                value, algo = getattr(node, "value", None), None
+                if isinstance(value, ast.Call) and not isinstance(node, ast.AugAssign):
+                    algo, _ = _python_hash_call(value, visible)
+                bindings = dict.fromkeys(_assigned_names(node), OBJECT + algo if algo else None)
+            for local, bound in bindings.items():
+                for before in loops:
+                    before.pop(local, None)
                 env.pop(local, None)
-                hash_vars.pop(local, None)
-                if algo:
-                    hash_vars[local] = algo
+                if bound:
+                    env[local] = bound
             continue
-        algo, data = _python_hash_call(node, env)
+        algo, data = _python_hash_call(node, visible)
         func = node.func
         if algo is None and isinstance(func, ast.Attribute) and func.attr == "update":
-            if isinstance(func.value, ast.Name) and func.value.id in hash_vars:
-                algo, data = hash_vars[func.value.id], list(node.args)
+            bound = visible.get(func.value.id, "") if isinstance(func.value, ast.Name) else ""
+            if bound.startswith(OBJECT):
+                algo, data = bound[len(OBJECT):], list(node.args)
         if algo and any(node_mentions_password(arg) for arg in data):
             yield Finding("KS001", "high", name, node.lineno,
                           KS001_MESSAGE.format(algo=algo), snippet_at(lines, node.lineno))

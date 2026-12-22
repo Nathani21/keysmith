@@ -34,12 +34,12 @@ TARGETS = {
     "scan_python.py": {
         "languages": ["python"],
         "describes": "Python",
-        "modules": ["core", "names", "ks001_python"],
+        "modules": ["core", "names", "python_helpers", "ks001_python"],
     },
     "scan_js.py": {
         "languages": ["javascript", "typescript"],
         "describes": "JavaScript and TypeScript",
-        "modules": ["core", "names", "ks001_js"],
+        "modules": ["core", "names", "js_helpers", "ks001_js"],
     },
 }
 

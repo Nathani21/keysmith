@@ -2,7 +2,6 @@
 
 import argparse
 import ast
-import bisect
 import functools
 import json
 import os
@@ -90,11 +89,6 @@ def snippet_at(lines: list, line: int) -> str:
     if len(stripped) > MAX_SNIPPET:
         return stripped[: MAX_SNIPPET - 3] + "..."
     return stripped
-
-
-def line_of(starts: list, offset: int) -> int:
-    """1-based line number of a character offset."""
-    return bisect.bisect_right(starts, offset)
 
 
 @functools.lru_cache(maxsize=4)
