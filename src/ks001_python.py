@@ -1,6 +1,7 @@
 """KS001 for Python: fast hashes (MD5, SHA-1, SHA-2, SHA-3, BLAKE2) applied to passwords."""
 
 import ast
+from collections import ChainMap
 from typing import Iterator
 
 from core import Finding, line_index, parse_python, rule, snippet_at
@@ -12,10 +13,6 @@ FAST_HASHES = frozenset(
     {"md5", "sha1", "sha224", "sha256", "sha384", "sha512", "sha3_224", "sha3_256",
      "sha3_384", "sha3_512", "blake2b", "blake2s"}
 )
-
-# pycryptodome modules: Crypto.Hash.SHA256.new(data)
-PYCRYPTO_HASHES = frozenset({"MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512",
-                             "SHA3_256", "SHA3_512", "BLAKE2b", "BLAKE2s"})
 
 # hashlib.new and its aliases take the algorithm as an argument.
 HASHLIB_NEW = "new"
@@ -37,13 +34,13 @@ def _scope_nodes(scope: ast.AST) -> Iterator[tuple]:
 
     Comprehension variables hide outer names, except in its first iterable.
     """
-    stack = [(child, frozenset()) for child in ast.iter_child_nodes(scope)]
+    stack = [(child, {}) for child in ast.iter_child_nodes(scope)]
     while stack:
         node, hidden = stack.pop()
         yield node, hidden
         if isinstance(node, COMPREHENSIONS):
             first = node.generators[0].iter
-            inner = hidden.union(_target_names([g.target for g in node.generators]))
+            inner = {**hidden, **dict.fromkeys(_target_names([g.target for g in node.generators]))}
             stack.append((first, hidden))
             for child in ast.iter_child_nodes(node):
                 parts = ast.iter_child_nodes(child) if isinstance(child, ast.comprehension) else [child]
@@ -59,7 +56,7 @@ def _import_bindings(node: ast.AST) -> dict:
         what = None
         if isinstance(node, ast.Import):
             what = "module" if alias.name == "hashlib" else None
-        elif node.module == "hashlib" and (alias.name in FAST_HASHES or alias.name == HASHLIB_NEW):
+        elif node.module == "hashlib" and alias.name in FAST_HASHES | {HASHLIB_NEW}:
             what = alias.name
         bound[alias.asname or alias.name.split(".")[0]] = what
     return bound
@@ -103,15 +100,18 @@ def _python_hash_call(call: ast.Call, env: dict) -> tuple:
                 return _new_algorithm(call)
         if func.attr == "new":
             owner_name = owner.id if isinstance(owner, ast.Name) else getattr(owner, "attr", "")
-            if owner_name in PYCRYPTO_HASHES:
+            # pycryptodome modules: Crypto.Hash.SHA256.new(data), BLAKE2b.new(data=...)
+            if owner_name[:1].isupper() and owner_name.lower() in FAST_HASHES:
                 return owner_name.lower(), data
     return None, []
 
 
 def _assigned_names(node: ast.AST) -> list:
-    """Plain names (re)bound by an assignment or with statement."""
+    """Plain names (re)bound or deleted by a statement other than an import or loop."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
+        return [node.name] if node.name else []
     targets = []
-    if isinstance(node, ast.Assign):
+    if isinstance(node, (ast.Assign, ast.Delete)):
         targets = node.targets
     elif isinstance(node, ast.withitem):
         targets = [node.optional_vars]
@@ -161,7 +161,7 @@ def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, lines: list)
             inner_first = (-node.lineno, -node.col_offset)
             events.append((_end(node.body[-1]), LOOP_END, inner_first, node, hidden))
         elif isinstance(node, (ast.Import, ast.ImportFrom)) or _assigned_names(node):
-            place = node.optional_vars if isinstance(node, ast.withitem) else node
+            place = getattr(node, "optional_vars", None) or getattr(node, "type", None) or node
             events.append((_end(place), BIND, (), node, hidden))
     # What each open loop's variables were before it. The loop may run zero times,
     # so they come back after the body, unless the body itself rebinds the name.
@@ -174,11 +174,10 @@ def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, lines: list)
         if kind == LOOP_END:
             env.update(loops.pop())
             continue
-        visible = {k: v for k, v in env.items() if k not in hidden} if hidden else env
+        visible = ChainMap(hidden, env)  # hidden names read as None, without copying env
         if kind == BIND:
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                bindings = _import_bindings(node)
-            else:
+            bindings = _import_bindings(node)
+            if not bindings:
                 value, algo = getattr(node, "value", None), None
                 if isinstance(value, ast.Call) and not isinstance(node, ast.AugAssign):
                     algo, _ = _python_hash_call(value, visible)
@@ -193,8 +192,8 @@ def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, lines: list)
         algo, data = _python_hash_call(node, visible)
         func = node.func
         if algo is None and isinstance(func, ast.Attribute) and func.attr == "update":
-            bound = visible.get(func.value.id, "") if isinstance(func.value, ast.Name) else ""
-            if bound.startswith(OBJECT):
+            bound = visible.get(func.value.id) if isinstance(func.value, ast.Name) else None
+            if bound and bound.startswith(OBJECT):
                 algo, data = bound[len(OBJECT):], list(node.args)
         if algo and any(node_mentions_password(arg) for arg in data):
             yield Finding("KS001", "high", name, node.lineno,
@@ -206,11 +205,7 @@ def _python_ks001(name: str, text: str) -> Iterator[Finding]:
     lines, _ = line_index(text)
     module_env = {}
     for node in tree.body:
-        for local, bound in _import_bindings(node).items():
-            if bound is None:
-                module_env.pop(local, None)
-            else:
-                module_env[local] = bound
+        module_env.update(_import_bindings(node) or dict.fromkeys(_assigned_names(node)))
     yield from _python_ks001_scope(tree, {}, name, lines)
     for node in ast.walk(tree):
         if isinstance(node, SCOPES):

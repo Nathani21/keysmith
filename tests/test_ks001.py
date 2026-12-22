@@ -363,3 +363,45 @@ def test_python_nested_loops_else_and_comprehensions(tmp_path, source, expected)
 )
 def test_python_rebound_in_loops_and_comprehensions_is_not_flagged(tmp_path, source):
     assert ks001(tmp_path, "safe.py", source) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # def and class rebind a name, inside a loop or not
+        "from hashlib import md5\nfor md5 in [None]:\n    def md5(v):\n        return v\nmd5(password)\n",
+        "from hashlib import md5\nfor md5 in [None]:\n    class md5:\n        pass\nmd5(password)\n",
+        "from hashlib import md5\nasync def md5(v):\n    return v\nmd5(password)\n",
+        # a module-level def or assignment also replaces the import inside functions
+        "from hashlib import md5\ndef md5(v):\n    return v\ndef f(password):\n    return md5(password)\n",
+        "from hashlib import md5\nmd5 = str\ndef f(password):\n    return md5(password)\n",
+        # except ... as h and del h end a binding
+        "import hashlib\nh = hashlib.md5()\ntry:\n    go()\nexcept E as h:\n    h.update(password)\n",
+        "import hashlib\nh = hashlib.md5()\ndel h\nh.update(password)\n",
+    ],
+)
+def test_python_declarations_except_and_del_end_a_binding(tmp_path, source):
+    assert ks001(tmp_path, "safe.py", source) == []
+
+
+def test_python_zero_pass_binding_survives_an_unrelated_def(tmp_path):
+    source = "from hashlib import md5\nfor md5 in []:\n    def other(v):\n        return v\nmd5(password)\n"
+    assert ks001(tmp_path, "auth.py", source) == [(5, "md5")]
+
+
+def test_many_updates_in_one_comprehension_stay_fast():
+    import time
+
+    n = 4000
+    text = "import hashlib\n" + "".join(f"h{i} = hashlib.md5()\n" for i in range(n))
+    text += "[(" + ",".join(f"h{i}.update(password)" for i in range(n)) + ") for _ in items]\n"
+    started = time.perf_counter()
+    findings = list(scan.ks001_weak_password_hashing("big.py", "python", text))
+    elapsed = time.perf_counter() - started
+    assert len(findings) == n
+    assert elapsed < 5
+
+
+def test_every_pycryptodome_sha3_module_is_flagged(tmp_path):
+    source = "from Crypto.Hash import SHA3_224, SHA3_384\nSHA3_224.new(password)\nSHA3_384.new(password)\n"
+    assert ks001(tmp_path, "auth.py", source) == [(2, "sha3_224"), (3, "sha3_384")]
