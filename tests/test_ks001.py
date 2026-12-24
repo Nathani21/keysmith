@@ -405,3 +405,44 @@ def test_many_updates_in_one_comprehension_stay_fast():
 def test_every_pycryptodome_sha3_module_is_flagged(tmp_path):
     source = "from Crypto.Hash import SHA3_224, SHA3_384\nSHA3_224.new(password)\nSHA3_384.new(password)\n"
     assert ks001(tmp_path, "auth.py", source) == [(2, "sha3_224"), (3, "sha3_384")]
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        # defaults, decorators and bases run before the name is replaced, outside the new scope
+        ("from hashlib import md5\ndef md5(digest=md5(password)):\n    return digest\n", [(2, "md5")]),
+        ("from hashlib import md5\ndef md5(*, digest=md5(password)):\n    return digest\n", [(2, "md5")]),
+        ("from hashlib import md5\n@register(md5(password))\ndef md5(v):\n    return v\n", [(2, "md5")]),
+        ("from hashlib import md5\nclass md5(make(md5(password))):\n    pass\n", [(2, "md5")]),
+        ("from hashlib import md5\nf = lambda digest=md5(password): digest\n", [(2, "md5")]),
+        # a parameter hides the import in the body, not in the defaults
+        ("from hashlib import md5\ndef f(md5=md5(password)):\n    return md5(password)\n", [(2, "md5")]),
+        # a default inside a function sees that function's names
+        (
+            "import hashlib\ndef f(password):\n    h = hashlib.md5()\n"
+            "    def g(x=h.update(password)):\n        return x\n",
+            [(4, "md5")],
+        ),
+        ("from hashlib import md5\nf = lambda password: md5(password)\n", [(2, "md5")]),
+    ],
+)
+def test_python_definition_time_expressions(tmp_path, source, expected):
+    assert ks001(tmp_path, "auth.py", source) == expected
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r", "\n\x0c"])
+def test_snippets_match_the_line_whatever_the_line_endings(tmp_path, newline):
+    source = f"import hashlib{newline}x = 1{newline}hashlib.md5(password){newline}"
+    (tmp_path / "a.py").write_bytes(source.encode("utf-8"))
+    finding = scan.scan_path(tmp_path).findings[0]
+    assert (finding.line, finding.snippet) == (3, "hashlib.md5(password)")
+
+
+def test_many_declarations_stay_fast():
+    import time
+
+    text = "".join(f"def f{i}():\n    pass\n" for i in range(24_000))
+    started = time.perf_counter()
+    assert list(scan.ks001_weak_password_hashing("big.py", "python", text)) == []
+    assert time.perf_counter() - started < 5

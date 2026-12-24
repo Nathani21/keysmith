@@ -49,8 +49,8 @@ SKIP_DIRS = frozenset({
 # File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
-    ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
-    ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "typescript",
+    **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
+    **dict.fromkeys((".ts", ".mts", ".cts", ".tsx"), "typescript"),
 }
 
 
@@ -95,16 +95,12 @@ def rule(rule_id: str) -> Callable:
 
 def line_index(text: str) -> tuple:
     """(lines, start offset of each line). Build once per file and reuse."""
-    starts = [0]
-    for match in re.finditer("\n", text):
-        starts.append(match.end())
-    return text.splitlines(), starts
+    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
 def snippet_at(lines: list, line: int) -> str:
     """The stripped source line, cut to MAX_SNIPPET characters."""
-    if not 1 <= line <= len(lines):
-        return ""
     stripped = lines[line - 1].strip()
     if len(stripped) > MAX_SNIPPET:
         return stripped[: MAX_SNIPPET - 3] + "..."
@@ -115,6 +111,7 @@ def snippet_at(lines: list, line: int) -> str:
 def parse_python(text: str) -> ast.Module:
     """Parse Python once per file; every Python rule shares the tree."""
     return ast.parse(text)
+
 
 # Set again at the end of each generated script: its file name and the
 # languages it reads. Files in other languages are left to the other script.
@@ -131,8 +128,7 @@ def language_for(path: Path) -> Optional[str]:
 def iter_candidate_files(root: Path) -> Iterator[Path]:
     """Yield files under root with a known language, skipping SKIP_DIRS.
 
-    Symbolic links are never followed, so a link cannot pull files from
-    outside the project into the scan.
+    Symbolic links are never followed: they could lead outside the project.
     """
     if root.is_file():
         if language_for(root) is not None:
@@ -142,38 +138,22 @@ def iter_candidate_files(root: Path) -> Iterator[Path]:
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for name in sorted(files):
             path = Path(current) / name
-            if path.is_symlink():
-                continue
-            if language_for(path) is not None:
+            if language_for(path) is not None and not path.is_symlink():
                 yield path
 
 
 def read_source(path: Path) -> tuple:
-    """Read a source file as text.
-
-    Returns (text, None) on success or (None, reason) when the file is
-    skipped. Bytes that are not valid UTF-8 are replaced, never fatal.
-    """
+    """(text, None), or (None, reason) if the file is skipped. Invalid UTF-8 is replaced, never fatal."""
     try:
         size = path.stat().st_size
-    except OSError as error:
-        return None, f"unreadable: {error.strerror or error}"
-    if size > MAX_FILE_BYTES:
-        return None, f"too large ({size} bytes, limit {MAX_FILE_BYTES})"
-    try:
+        if size > MAX_FILE_BYTES:
+            return None, f"too large ({size} bytes, limit {MAX_FILE_BYTES})"
         data = path.read_bytes()
     except OSError as error:
         return None, f"unreadable: {error.strerror or error}"
     if b"\x00" in data[:BINARY_SNIFF_BYTES]:
         return None, "binary"
     return data.decode("utf-8", errors="replace"), None
-
-
-def relative_name(path: Path, root: Path) -> str:
-    """Path shown in reports: relative to the scan root, with forward slashes."""
-    if root.is_file():
-        return path.name
-    return path.relative_to(root).as_posix()
 
 
 def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
@@ -186,7 +166,8 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        name = relative_name(path, root)
+        # Reports show paths relative to the scan root, with forward slashes.
+        name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
             result.skipped.append({"path": name, "reason": reason})

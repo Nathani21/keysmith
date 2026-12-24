@@ -29,12 +29,20 @@ SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
+def _definition_parts(node: ast.AST) -> list:
+    """What a def, lambda or class evaluates outside its own scope: decorators, defaults, bases."""
+    args = getattr(node, "args", None)
+    parts = args.defaults + [d for d in args.kw_defaults if d] if args else node.bases + node.keywords
+    return parts + getattr(node, "decorator_list", [])
+
+
 def _scope_nodes(scope: ast.AST) -> Iterator[tuple]:
     """(node, hidden names) for this scope, not for functions or classes inside it.
 
     Comprehension variables hide outer names, except in its first iterable.
     """
-    stack = [(child, {}) for child in ast.iter_child_nodes(scope)]
+    body = scope.body if isinstance(scope.body, list) else [scope.body]
+    stack = [(child, {}) for child in body]
     while stack:
         node, hidden = stack.pop()
         yield node, hidden
@@ -45,8 +53,9 @@ def _scope_nodes(scope: ast.AST) -> Iterator[tuple]:
             for child in ast.iter_child_nodes(node):
                 parts = ast.iter_child_nodes(child) if isinstance(child, ast.comprehension) else [child]
                 stack.extend((part, inner) for part in parts if part is not first)
-        elif not isinstance(node, SCOPES):
-            stack.extend((child, hidden) for child in ast.iter_child_nodes(node))
+        else:
+            parts = _definition_parts(node) if isinstance(node, SCOPES) else ast.iter_child_nodes(node)
+            stack.extend((child, hidden) for child in parts)
 
 
 def _import_bindings(node: ast.AST) -> dict:
@@ -64,9 +73,7 @@ def _import_bindings(node: ast.AST) -> dict:
 
 def _new_algorithm(call: ast.Call) -> tuple:
     """(algorithm, data arguments) for hashlib.new(name, data) in any argument form."""
-    name_node, data = None, list(call.args[1:])
-    if call.args:
-        name_node = call.args[0]
+    name_node, data = call.args[0] if call.args else None, call.args[1:]
     for keyword in call.keywords:
         if keyword.arg == "name":
             name_node = keyword.value
@@ -206,6 +213,7 @@ def _python_ks001(name: str, text: str) -> Iterator[Finding]:
     module_env = {}
     for node in tree.body:
         module_env.update(_import_bindings(node) or dict.fromkeys(_assigned_names(node)))
+    module_env = {local: bound for local, bound in module_env.items() if bound}
     yield from _python_ks001_scope(tree, {}, name, lines)
     for node in ast.walk(tree):
         if isinstance(node, SCOPES):

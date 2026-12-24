@@ -49,8 +49,8 @@ SKIP_DIRS = frozenset({
 # File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
-    ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
-    ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "typescript",
+    **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
+    **dict.fromkeys((".ts", ".mts", ".cts", ".tsx"), "typescript"),
 }
 
 
@@ -95,16 +95,12 @@ def rule(rule_id: str) -> Callable:
 
 def line_index(text: str) -> tuple:
     """(lines, start offset of each line). Build once per file and reuse."""
-    starts = [0]
-    for match in re.finditer("\n", text):
-        starts.append(match.end())
-    return text.splitlines(), starts
+    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
 def snippet_at(lines: list, line: int) -> str:
     """The stripped source line, cut to MAX_SNIPPET characters."""
-    if not 1 <= line <= len(lines):
-        return ""
     stripped = lines[line - 1].strip()
     if len(stripped) > MAX_SNIPPET:
         return stripped[: MAX_SNIPPET - 3] + "..."
@@ -115,6 +111,7 @@ def snippet_at(lines: list, line: int) -> str:
 def parse_python(text: str) -> ast.Module:
     """Parse Python once per file; every Python rule shares the tree."""
     return ast.parse(text)
+
 
 # Set again at the end of each generated script: its file name and the
 # languages it reads. Files in other languages are left to the other script.
@@ -131,8 +128,7 @@ def language_for(path: Path) -> Optional[str]:
 def iter_candidate_files(root: Path) -> Iterator[Path]:
     """Yield files under root with a known language, skipping SKIP_DIRS.
 
-    Symbolic links are never followed, so a link cannot pull files from
-    outside the project into the scan.
+    Symbolic links are never followed: they could lead outside the project.
     """
     if root.is_file():
         if language_for(root) is not None:
@@ -142,38 +138,22 @@ def iter_candidate_files(root: Path) -> Iterator[Path]:
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for name in sorted(files):
             path = Path(current) / name
-            if path.is_symlink():
-                continue
-            if language_for(path) is not None:
+            if language_for(path) is not None and not path.is_symlink():
                 yield path
 
 
 def read_source(path: Path) -> tuple:
-    """Read a source file as text.
-
-    Returns (text, None) on success or (None, reason) when the file is
-    skipped. Bytes that are not valid UTF-8 are replaced, never fatal.
-    """
+    """(text, None), or (None, reason) if the file is skipped. Invalid UTF-8 is replaced, never fatal."""
     try:
         size = path.stat().st_size
-    except OSError as error:
-        return None, f"unreadable: {error.strerror or error}"
-    if size > MAX_FILE_BYTES:
-        return None, f"too large ({size} bytes, limit {MAX_FILE_BYTES})"
-    try:
+        if size > MAX_FILE_BYTES:
+            return None, f"too large ({size} bytes, limit {MAX_FILE_BYTES})"
         data = path.read_bytes()
     except OSError as error:
         return None, f"unreadable: {error.strerror or error}"
     if b"\x00" in data[:BINARY_SNIFF_BYTES]:
         return None, "binary"
     return data.decode("utf-8", errors="replace"), None
-
-
-def relative_name(path: Path, root: Path) -> str:
-    """Path shown in reports: relative to the scan root, with forward slashes."""
-    if root.is_file():
-        return path.name
-    return path.relative_to(root).as_posix()
 
 
 def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
@@ -186,7 +166,8 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        name = relative_name(path, root)
+        # Reports show paths relative to the scan root, with forward slashes.
+        name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
             result.skipped.append({"path": name, "reason": reason})
@@ -329,12 +310,20 @@ SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
+def _definition_parts(node: ast.AST) -> list:
+    """What a def, lambda or class evaluates outside its own scope: decorators, defaults, bases."""
+    args = getattr(node, "args", None)
+    parts = args.defaults + [d for d in args.kw_defaults if d] if args else node.bases + node.keywords
+    return parts + getattr(node, "decorator_list", [])
+
+
 def _scope_nodes(scope: ast.AST) -> Iterator[tuple]:
     """(node, hidden names) for this scope, not for functions or classes inside it.
 
     Comprehension variables hide outer names, except in its first iterable.
     """
-    stack = [(child, {}) for child in ast.iter_child_nodes(scope)]
+    body = scope.body if isinstance(scope.body, list) else [scope.body]
+    stack = [(child, {}) for child in body]
     while stack:
         node, hidden = stack.pop()
         yield node, hidden
@@ -345,8 +334,9 @@ def _scope_nodes(scope: ast.AST) -> Iterator[tuple]:
             for child in ast.iter_child_nodes(node):
                 parts = ast.iter_child_nodes(child) if isinstance(child, ast.comprehension) else [child]
                 stack.extend((part, inner) for part in parts if part is not first)
-        elif not isinstance(node, SCOPES):
-            stack.extend((child, hidden) for child in ast.iter_child_nodes(node))
+        else:
+            parts = _definition_parts(node) if isinstance(node, SCOPES) else ast.iter_child_nodes(node)
+            stack.extend((child, hidden) for child in parts)
 
 
 def _import_bindings(node: ast.AST) -> dict:
@@ -364,9 +354,7 @@ def _import_bindings(node: ast.AST) -> dict:
 
 def _new_algorithm(call: ast.Call) -> tuple:
     """(algorithm, data arguments) for hashlib.new(name, data) in any argument form."""
-    name_node, data = None, list(call.args[1:])
-    if call.args:
-        name_node = call.args[0]
+    name_node, data = call.args[0] if call.args else None, call.args[1:]
     for keyword in call.keywords:
         if keyword.arg == "name":
             name_node = keyword.value
@@ -506,6 +494,7 @@ def _python_ks001(name: str, text: str) -> Iterator[Finding]:
     module_env = {}
     for node in tree.body:
         module_env.update(_import_bindings(node) or dict.fromkeys(_assigned_names(node)))
+    module_env = {local: bound for local, bound in module_env.items() if bound}
     yield from _python_ks001_scope(tree, {}, name, lines)
     for node in ast.walk(tree):
         if isinstance(node, SCOPES):
