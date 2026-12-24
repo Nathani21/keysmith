@@ -1,6 +1,6 @@
 """Names that hold values an attacker must not be able to guess: tokens, codes, keys, salts."""
 
-from names import is_password_name, name_parts
+from names import PASSWORD_WORDS, is_password_name, name_parts
 
 SECRET_WORDS = frozenset(
     {"token", "secret", "otp", "totp", "passcode", "pin", "nonce", "salt", "iv",
@@ -37,10 +37,11 @@ def is_secret_name(identifier: str) -> bool:
     parts = set(name_parts(identifier))
     if parts & NOT_SECRET:
         return False
-    if parts & SECRET_WORDS or is_password_name(identifier):
+    known = SECRET_WORDS | PASSWORD_WORDS | set(SECRET_PAIRS)
+    parts = {part[:-1] if part[:-1] in known and part.endswith("s") else part for part in parts}
+    if parts & SECRET_WORDS or is_password_name("_".join(parts)):
         return True
-    singular = {part.rstrip("s") for part in parts}
-    return any(word in singular and parts & partners for word, partners in SECRET_PAIRS.items())
+    return any(word in parts and parts & partners for word, partners in SECRET_PAIRS.items())
 
 
 def makes_a_secret(function: str) -> bool:

@@ -151,3 +151,89 @@ def test_js_large_files_stay_fast(before, line, times, after, count):
     elapsed = time.perf_counter() - started
     assert findings == count
     assert elapsed < 5
+
+
+# --- Review follow-ups (PR #9) -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "source, call",
+    [
+        ("from numpy.random import randint\notp = randint(100000, 999999)", "numpy.random.randint()"),
+        ("from numpy.random import choice as pick\npin = pick(d)", "numpy.random.choice()"),
+        ("from random import choice as pick\npin = pick(d)", "random.choice()"),
+        ("import random as secrets\ntoken = secrets.getrandbits(128)", "secrets.getrandbits()"),
+        ("import random\nreset_token = 'r-{value}'.format(value=random.getrandbits(128))", "random.getrandbits()"),
+        ("import random\ntokens = [random.randint(0, 9) for _ in range(16)]", "random.randint()"),
+        ("import random\npasswords = random.sample(words, 4)", "random.sample()"),
+        # a name reused in one function does not hide the import from another
+        ("import random\ndef a(random):\n    return random\ndef b():\n    token = random.randint(0, 9)", "random.randint()"),
+        ("from random import choice\ndef a():\n    for choice in x: pass\ndef b():\n    pin = choice(d)", "random.choice()"),
+        ("def make_token():\n    import random\n    return random.random()", "random.random()"),
+        ("import random\nrng = random.Random()\ndef make_token():\n    return rng.random()", "rng.random()"),
+    ],
+)
+def test_python_review_forms_are_flagged_and_named(tmp_path, source, call):
+    (tmp_path / "auth.py").write_text(source + "\n", encoding="utf-8")
+    findings = py.scan_path(tmp_path).findings
+    assert [f.message.split(" is ")[0] for f in findings] == [call]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from numpy.random import randint\nx = randint(0, 9)",
+        "from numpy.random import default_rng\ntoken = default_rng",
+        "import random\nmax_tokens = random.randint(100, 500)",
+        "import random\ndef make_token(random):\n    return random.random()",
+        "import random\nmake_token = lambda random: random.random()",
+        "import random\ndef make_token():\n    random = SystemRandom()\n    return random.random()",
+        "import random\nrandom = random.SystemRandom()\ndef make_token():\n    return random.random()",
+        "import secrets, random\ntoken = secrets.token_hex(random.randint(16, 32))",
+    ],
+)
+def test_python_review_look_alikes_are_not_flagged(tmp_path, source):
+    assert found(py, "safe.py", source, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "source, line",
+    [
+        ("const re = /`/;\nconst token = Math.random();", 2),
+        ("s.replace(/[`'\"/]/g, '');\nconst token = Math.random();", 2),
+        ("const half = a / b; const token = Math.random() / 2;", 1),
+        ("const w = (a + b) / 2; const token = `x${Math.random() / 3}`;", 1),
+        ("const token = window.Math.random ();", 1),
+        ("function makeToken() { if (a) { { return Math.random() } } }", 1),
+        ("const tokens = ids.map(() => { return Math.random() });", 1),
+        ("return <b>{a}</b>;\nconst token = Math.random(); // </b>", 2),
+    ],
+)
+def test_js_review_forms_are_flagged(tmp_path, source, line):
+    assert found(js, "auth.ts", source, tmp_path) == [line]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const token = secureMath.random();",
+        "const token = my_.random();",
+        "const token = Math.random;",
+        "const re = /token = Math.random()/;",
+        "function makeToken() { function colour() { return Math.random() } }",
+    ],
+)
+def test_js_review_look_alikes_are_not_flagged(tmp_path, source):
+    assert found(js, "safe.ts", source, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "piece, times, calls",
+    [("{", 10_000, 10_000), ("=/[", 100_000, 1), ("x = /a", 100_000, 1)],
+    ids=["nested blocks", "unfinished regex", "one unclosed slash"],
+)
+def test_js_awkward_files_stay_fast(piece, times, calls):
+    source = piece * times + "Math.random();" * calls
+    started = time.perf_counter()
+    assert list(js.ks002_insecure_randomness("a.js", "javascript", source)) == []
+    assert time.perf_counter() - started < 5

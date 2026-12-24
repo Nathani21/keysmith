@@ -13,8 +13,11 @@ KS002_MESSAGE = "{call} is predictable, so an attacker can guess this value; use
 MAX_JS_STATEMENT = 500
 
 JS_TEMPLATE = re.compile(r"\\.|`|\$\{", re.S)
-JS_SKIP = re.compile(r"//[^\n\r]*|/\*.*?(?:\*/|\Z)|'(?:\\.|[^'\\\n\r])*'?|\"(?:\\.|[^\"\\\n\r])*\"?|`|[{}]", re.S)
-JS_RANDOM = re.compile(r"Math\.random\b|(?<![\w$.])_\.(?:random|sampleSize|sample|shuffle)\b")
+JS_SKIP = re.compile(r"//[^\n\r]*|/\*.*?(?:\*/|\Z)|'(?:\\.|[^'\\\n\r])*'?|\"(?:\\.|[^\"\\\n\r])*\"?|`|[{}]"
+    r"|/(?:\\.|\[(?:\\.|[^\]\\\n\r]){0,200}\]|[^/\\\[\n\r]){1,200}/", re.S)
+# What comes before a regex literal; after a name, number or closing bracket, "/" divides.
+JS_BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?;+*%~^-]|=>|\b(?:return|typeof|case))\s*\Z")
+JS_RANDOM = re.compile(r"(?<![\w$])(?:Math\.random|(?<!\.)_\.(?:random|sampleSize|sample|shuffle))(?=\s*\()")
 JS_EVENT = re.compile(rf"({JS_RANDOM.pattern})|[(){{}}\[\];]|\r\n?|\n")
 JS_GROUP = re.compile(r"\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}")
 # An assignment target or an object key: the last one before a value names it.
@@ -68,6 +71,8 @@ def plain_js(text: str) -> str:
                 modes[-1] -= 1
         elif found[0] in "'\"" and len(found) > 1:
             found = found[0] + _blank(found[1:-1], r"\w") + found[-1]
+        elif found[0] == "/" and found[1] not in "/*" and not JS_BEFORE_REGEX.search("".join(out[-3:])[-40:]):
+            found, i = "/", match.start() + 1
         elif found[0] in "/\\":
             found = _blank(found)
         out.append(found)
@@ -116,7 +121,7 @@ def ks002_insecure_randomness(name: str, language: str, text: str) -> Iterator[F
     begins = _statement_starts(code)
     lines, starts = line_index(text)
     start, seen = 0, set()
-    stack = []  # open brackets: [bracket, start of its statement, offset, names in its header]
+    stack = []  # open brackets: (bracket, start of its statement, name stored under, function)
     for match in JS_EVENT.finditer(code):
         found, call = match.group(), match.group(1)
         if call:
@@ -125,18 +130,19 @@ def ks002_insecure_randomness(name: str, language: str, text: str) -> Iterator[F
             if line in seen or JS_TIMER.search(piece) or JS_COMPARED.match(code, match.end()):
                 continue
             target, function = _names_in(piece)
-            for entry in reversed(stack):
-                if function:
-                    break
-                if entry[0] == "{":
-                    entry[3] = entry[3] or _names_in(_tidy(code[entry[1] : entry[2]]))
-                    target, function = target or entry[3][0], entry[3][1]
+            if stack and not function:
+                target, function = target or stack[-1][2], stack[-1][3]
             if in_secret_context([target] if target else [], function):
                 seen.add(line)
                 yield Finding("KS002", "high", name, line,
                               KS002_MESSAGE.format(call=call.rstrip(" (") + "()"), snippet_at(lines, line))
         elif found in "([{":
-            stack.append([found, start, match.start(), None])
+            target, function = stack[-1][2:] if stack else ("", "")
+            header = code[start : match.start()] if found == "{" else ""
+            if header and not header.isspace():
+                own, declared = _names_in(_tidy(header))
+                target, function = (own, declared) if declared else (own or target, function)
+            stack.append((found, start, target, function))
             if found == "{":
                 start = match.end()
         elif found in ")]}":
