@@ -3,8 +3,8 @@
 import re
 from typing import Iterator
 
-from core import Finding, line_index, line_of, rule, snippet_at
-from names import mentions_password
+from core import Finding, line_index, rule, snippet_at
+from js_helpers import call_arguments, line_of, mentions_password
 
 KS001_MESSAGE = "fast hash ({algo}) applied to a password; use Argon2id, scrypt or bcrypt"
 
@@ -18,33 +18,6 @@ JS_PATTERNS = (
     # crypto.subtle.digest('SHA-256', encoder.encode(password))
     re.compile(r"subtle\.digest\s*\((?=\s*['\"`](SHA-\d+)['\"`])", re.I),
 )
-
-# Longest argument list read after a JS hash call, in characters.
-MAX_JS_ARGS = 2000
-
-
-def call_arguments(text: str, open_paren: int) -> str:
-    """Text between "(" and its matching ")"; ignores parens in '...' and "...", stops at MAX_JS_ARGS."""
-    depth, quote, i = 0, None, open_paren
-    end = min(len(text), open_paren + MAX_JS_ARGS)
-    while i < end:
-        char = text[i]
-        if quote:
-            if char == "\\":
-                i += 1
-            elif char == quote:
-                quote = None
-        elif char in "'\"":
-            quote = char
-        elif char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                return text[open_paren + 1 : i]
-        i += 1
-    return text[open_paren + 1 : end]
-
 
 def _js_ks001(name: str, text: str) -> Iterator[Finding]:
     seen = set()

@@ -18,12 +18,12 @@ from __future__ import annotations
 
 import argparse
 import ast
-import bisect
 import functools
 import json
 import os
 import re
 import sys
+from collections import ChainMap
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence
@@ -49,8 +49,8 @@ SKIP_DIRS = frozenset({
 # File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
-    ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
-    ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "typescript",
+    **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
+    **dict.fromkeys((".ts", ".mts", ".cts", ".tsx"), "typescript"),
 }
 
 
@@ -95,31 +95,23 @@ def rule(rule_id: str) -> Callable:
 
 def line_index(text: str) -> tuple:
     """(lines, start offset of each line). Build once per file and reuse."""
-    starts = [0]
-    for match in re.finditer("\n", text):
-        starts.append(match.end())
-    return text.splitlines(), starts
+    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
 def snippet_at(lines: list, line: int) -> str:
     """The stripped source line, cut to MAX_SNIPPET characters."""
-    if not 1 <= line <= len(lines):
-        return ""
     stripped = lines[line - 1].strip()
     if len(stripped) > MAX_SNIPPET:
         return stripped[: MAX_SNIPPET - 3] + "..."
     return stripped
 
 
-def line_of(starts: list, offset: int) -> int:
-    """1-based line number of a character offset."""
-    return bisect.bisect_right(starts, offset)
-
-
 @functools.lru_cache(maxsize=4)
 def parse_python(text: str) -> ast.Module:
     """Parse Python once per file; every Python rule shares the tree."""
     return ast.parse(text)
+
 
 # Set again at the end of each generated script: its file name and the
 # languages it reads. Files in other languages are left to the other script.
@@ -136,8 +128,7 @@ def language_for(path: Path) -> Optional[str]:
 def iter_candidate_files(root: Path) -> Iterator[Path]:
     """Yield files under root with a known language, skipping SKIP_DIRS.
 
-    Symbolic links are never followed, so a link cannot pull files from
-    outside the project into the scan.
+    Symbolic links are never followed: they could lead outside the project.
     """
     if root.is_file():
         if language_for(root) is not None:
@@ -147,38 +138,22 @@ def iter_candidate_files(root: Path) -> Iterator[Path]:
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for name in sorted(files):
             path = Path(current) / name
-            if path.is_symlink():
-                continue
-            if language_for(path) is not None:
+            if language_for(path) is not None and not path.is_symlink():
                 yield path
 
 
 def read_source(path: Path) -> tuple:
-    """Read a source file as text.
-
-    Returns (text, None) on success or (None, reason) when the file is
-    skipped. Bytes that are not valid UTF-8 are replaced, never fatal.
-    """
+    """(text, None), or (None, reason) if the file is skipped. Invalid UTF-8 is replaced, never fatal."""
     try:
         size = path.stat().st_size
-    except OSError as error:
-        return None, f"unreadable: {error.strerror or error}"
-    if size > MAX_FILE_BYTES:
-        return None, f"too large ({size} bytes, limit {MAX_FILE_BYTES})"
-    try:
+        if size > MAX_FILE_BYTES:
+            return None, f"too large ({size} bytes, limit {MAX_FILE_BYTES})"
         data = path.read_bytes()
     except OSError as error:
         return None, f"unreadable: {error.strerror or error}"
     if b"\x00" in data[:BINARY_SNIFF_BYTES]:
         return None, "binary"
     return data.decode("utf-8", errors="replace"), None
-
-
-def relative_name(path: Path, root: Path) -> str:
-    """Path shown in reports: relative to the scan root, with forward slashes."""
-    if root.is_file():
-        return path.name
-    return path.relative_to(root).as_posix()
 
 
 def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
@@ -191,7 +166,8 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        name = relative_name(path, root)
+        # Reports show paths relative to the scan root, with forward slashes.
+        name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
             result.skipped.append({"path": name, "reason": reason})
@@ -292,13 +268,10 @@ def is_password_name(identifier: str) -> bool:
     return bool(parts & PASSWORD_WORDS) and not parts & NOT_A_PASSWORD
 
 
-def mentions_password(source: str) -> bool:
-    """True if any identifier or quoted key in a code fragment looks like a password."""
-    return any(is_password_name(w) for w in re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", source))
-
+# ---- src/python_helpers.py ----
 
 def node_mentions_password(node: ast.AST) -> bool:
-    """mentions_password for a Python expression; iterative, so long ones can't recurse too deep."""
+    """True if a name or key in the expression looks like a password. Iterative: long ones can't recurse too deep."""
     for child in ast.walk(node):
         if isinstance(child, ast.Name):
             word = child.id
@@ -322,50 +295,66 @@ FAST_HASHES = frozenset(
      "sha3_384", "sha3_512", "blake2b", "blake2s"}
 )
 
-# pycryptodome modules: Crypto.Hash.SHA256.new(data)
-PYCRYPTO_HASHES = frozenset({"MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512",
-                             "SHA3_256", "SHA3_512", "BLAKE2b", "BLAKE2s"})
-
 # hashlib.new and its aliases take the algorithm as an argument.
 HASHLIB_NEW = "new"
+
+# Prefix for a name bound to a hash object: "object:md5".
+OBJECT = "object:"
+
+# Event kinds, in the order they apply at one position.
+CALL, BIND, LOOP_START, LOOP_END = range(4)
 
 SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
-def _scope_nodes(scope: ast.AST) -> Iterator[ast.AST]:
-    """Nodes that belong to this scope, not to functions or classes inside it."""
-    stack = list(ast.iter_child_nodes(scope))
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _definition_parts(node: ast.AST) -> list:
+    """What a def, lambda or class evaluates outside its own scope: decorators, defaults, bases."""
+    args = getattr(node, "args", None)
+    parts = args.defaults + [d for d in args.kw_defaults if d] if args else node.bases + node.keywords
+    return parts + getattr(node, "decorator_list", [])
+
+
+def _scope_nodes(scope: ast.AST) -> Iterator[tuple]:
+    """(node, hidden names) for this scope, not for functions or classes inside it.
+
+    Comprehension variables hide outer names, except in its first iterable.
+    """
+    body = scope.body if isinstance(scope.body, list) else [scope.body]
+    stack = [(child, {}) for child in body]
     while stack:
-        node = stack.pop()
-        yield node
-        if not isinstance(node, SCOPES):
-            stack.extend(ast.iter_child_nodes(node))
+        node, hidden = stack.pop()
+        yield node, hidden
+        if isinstance(node, COMPREHENSIONS):
+            first = node.generators[0].iter
+            inner = {**hidden, **dict.fromkeys(_target_names([g.target for g in node.generators]))}
+            stack.append((first, hidden))
+            for child in ast.iter_child_nodes(node):
+                parts = ast.iter_child_nodes(child) if isinstance(child, ast.comprehension) else [child]
+                stack.extend((part, inner) for part in parts if part is not first)
+        else:
+            parts = _definition_parts(node) if isinstance(node, SCOPES) else ast.iter_child_nodes(node)
+            stack.extend((child, hidden) for child in parts)
 
 
 def _import_bindings(node: ast.AST) -> dict:
     """Names an import statement binds: 'module', a hash name, HASHLIB_NEW or None."""
     bound = {}
-    if isinstance(node, ast.Import):
-        for alias in node.names:
-            local = alias.asname or alias.name.split(".")[0]
-            bound[local] = "module" if alias.name == "hashlib" else None
-    elif isinstance(node, ast.ImportFrom):
-        for alias in node.names:
-            local = alias.asname or alias.name
-            if node.module != "hashlib":
-                bound[local] = None
-            elif alias.name in FAST_HASHES or alias.name == HASHLIB_NEW:
-                bound[local] = alias.name
-            else:
-                bound[local] = None
+    for alias in node.names if isinstance(node, (ast.Import, ast.ImportFrom)) else []:
+        what = None
+        if isinstance(node, ast.Import):
+            what = "module" if alias.name == "hashlib" else None
+        elif node.module == "hashlib" and alias.name in FAST_HASHES | {HASHLIB_NEW}:
+            what = alias.name
+        bound[alias.asname or alias.name.split(".")[0]] = what
     return bound
 
 
 def _new_algorithm(call: ast.Call) -> tuple:
     """(algorithm, data arguments) for hashlib.new(name, data) in any argument form."""
-    name_node, data = None, list(call.args[1:])
-    if call.args:
-        name_node = call.args[0]
+    name_node, data = call.args[0] if call.args else None, call.args[1:]
     for keyword in call.keywords:
         if keyword.arg == "name":
             name_node = keyword.value
@@ -399,26 +388,32 @@ def _python_hash_call(call: ast.Call, env: dict) -> tuple:
                 return _new_algorithm(call)
         if func.attr == "new":
             owner_name = owner.id if isinstance(owner, ast.Name) else getattr(owner, "attr", "")
-            if owner_name in PYCRYPTO_HASHES:
+            # pycryptodome modules: Crypto.Hash.SHA256.new(data), BLAKE2b.new(data=...)
+            if owner_name[:1].isupper() and owner_name.lower() in FAST_HASHES:
                 return owner_name.lower(), data
     return None, []
 
 
 def _assigned_names(node: ast.AST) -> list:
-    """Plain names (re)bound by an assignment, loop or with statement."""
+    """Plain names (re)bound or deleted by a statement other than an import or loop."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
+        return [node.name] if node.name else []
     targets = []
-    if isinstance(node, ast.Assign):
+    if isinstance(node, (ast.Assign, ast.Delete)):
         targets = node.targets
-    elif isinstance(node, ast.AnnAssign):
-        targets = [node.target] if node.value is not None else []  # "h: T" binds nothing
-    elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor)):
-        targets = [node.target]
-    elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+    elif isinstance(node, ast.withitem):
         targets = [node.optional_vars]
-    elif isinstance(node, ast.NamedExpr):
+    elif isinstance(node, (ast.AugAssign, ast.NamedExpr)) or (
+        isinstance(node, ast.AnnAssign) and node.value is not None  # "h: T" binds nothing
+    ):
         targets = [node.target]
+    return _target_names(targets)
+
+
+def _target_names(targets: list) -> list:
+    """Names bound by assignment targets: x, (x, y), [x, *y]; not a[i] or obj.attr."""
     names, stack = [], list(targets)
-    while stack:  # only real bindings: x, (x, y), [x, *y]; not a[i] or obj.attr
+    while stack:
         target = stack.pop()
         if isinstance(target, ast.Name):
             names.append(target.id)
@@ -429,47 +424,65 @@ def _assigned_names(node: ast.AST) -> list:
     return names
 
 
+def _end(node: ast.AST) -> tuple:
+    return node.end_lineno, node.end_col_offset
+
+
 def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, lines: list) -> Iterator[Finding]:
-    """Check one scope in source order; a hash binding ends when the name is reassigned."""
+    """Check one scope in source order; a hash binding ends when the name is reassigned.
+
+    env maps a name to 'module', a hash name, HASHLIB_NEW, or OBJECT + a hash
+    name for a hash object such as h = hashlib.md5().
+    """
     env = dict(inherited)
-    hash_vars = {}
     if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
         params = scope.args
         for arg in params.posonlyargs + params.args + params.kwonlyargs + [params.vararg, params.kwarg]:
             if arg is not None:
                 env.pop(arg.arg, None)
-    events = []
-    for node in _scope_nodes(scope):
+    events = []  # (position, kind, tie-break, node, hidden names)
+    for node, hidden in _scope_nodes(scope):
         if isinstance(node, ast.Call):
-            events.append(((node.lineno, node.col_offset), 0, node))
+            events.append(((node.lineno, node.col_offset), CALL, (), node, hidden))
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            events.append((_end(node.iter), LOOP_START, (), node, hidden))
+            inner_first = (-node.lineno, -node.col_offset)
+            events.append((_end(node.body[-1]), LOOP_END, inner_first, node, hidden))
         elif isinstance(node, (ast.Import, ast.ImportFrom)) or _assigned_names(node):
-            end = (getattr(node, "end_lineno", 0) or 0, getattr(node, "end_col_offset", 0) or 0)
-            events.append((end, 1, node))
-    for _, kind, node in sorted(events, key=lambda e: (e[0], e[1])):
-        if kind == 1:
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                for local, bound in _import_bindings(node).items():
-                    hash_vars.pop(local, None)
-                    if bound is None:
-                        env.pop(local, None)
-                    else:
-                        env[local] = bound
-                continue
-            value = getattr(node, "value", None)
-            algo = None
-            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(value, ast.Call):
-                algo, _ = _python_hash_call(value, env)
-            for local in _assigned_names(node):
-                env.pop(local, None)
-                hash_vars.pop(local, None)
-                if algo:
-                    hash_vars[local] = algo
+            place = getattr(node, "optional_vars", None) or getattr(node, "type", None) or node
+            events.append((_end(place), BIND, (), node, hidden))
+    # What each open loop's variables were before it. The loop may run zero times,
+    # so they come back after the body, unless the body itself rebinds the name.
+    loops = []
+    for _, kind, _, node, hidden in sorted(events, key=lambda e: e[:3]):
+        if kind == LOOP_START:
+            targets = set(_target_names([node.target]))
+            loops.append({t: env.pop(t) for t in targets if t in env})
             continue
-        algo, data = _python_hash_call(node, env)
+        if kind == LOOP_END:
+            env.update(loops.pop())
+            continue
+        visible = ChainMap(hidden, env)  # hidden names read as None, without copying env
+        if kind == BIND:
+            bindings = _import_bindings(node)
+            if not bindings:
+                value, algo = getattr(node, "value", None), None
+                if isinstance(value, ast.Call) and not isinstance(node, ast.AugAssign):
+                    algo, _ = _python_hash_call(value, visible)
+                bindings = dict.fromkeys(_assigned_names(node), OBJECT + algo if algo else None)
+            for local, bound in bindings.items():
+                for before in loops:
+                    before.pop(local, None)
+                env.pop(local, None)
+                if bound:
+                    env[local] = bound
+            continue
+        algo, data = _python_hash_call(node, visible)
         func = node.func
         if algo is None and isinstance(func, ast.Attribute) and func.attr == "update":
-            if isinstance(func.value, ast.Name) and func.value.id in hash_vars:
-                algo, data = hash_vars[func.value.id], list(node.args)
+            bound = visible.get(func.value.id) if isinstance(func.value, ast.Name) else None
+            if bound and bound.startswith(OBJECT):
+                algo, data = bound[len(OBJECT):], list(node.args)
         if algo and any(node_mentions_password(arg) for arg in data):
             yield Finding("KS001", "high", name, node.lineno,
                           KS001_MESSAGE.format(algo=algo), snippet_at(lines, node.lineno))
@@ -480,11 +493,8 @@ def _python_ks001(name: str, text: str) -> Iterator[Finding]:
     lines, _ = line_index(text)
     module_env = {}
     for node in tree.body:
-        for local, bound in _import_bindings(node).items():
-            if bound is None:
-                module_env.pop(local, None)
-            else:
-                module_env[local] = bound
+        module_env.update(_import_bindings(node) or dict.fromkeys(_assigned_names(node)))
+    module_env = {local: bound for local, bound in module_env.items() if bound}
     yield from _python_ks001_scope(tree, {}, name, lines)
     for node in ast.walk(tree):
         if isinstance(node, SCOPES):

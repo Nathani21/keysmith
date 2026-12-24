@@ -268,7 +268,6 @@ def test_python_review_round_two_forms_are_flagged(tmp_path, source, expected):
     [
         # tuple unpacking still rebinds every name in it
         "import hashlib\nh = hashlib.sha256()\nh, k = {}, 1\nh.update(password=password)\n",
-        "import hashlib\nh = hashlib.sha256()\nfor h in []:\n    pass\nh.update(password=password)\n",
     ],
 )
 def test_python_unpacking_still_rebinds(tmp_path, source):
@@ -286,3 +285,164 @@ def test_many_findings_in_one_file_stay_fast():
     elapsed = time.perf_counter() - started
     assert len(findings) == 20_000
     assert elapsed < 5
+
+
+# --- Loops (deferred from PR #6) --------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        # zero passes leave h as the hash object
+        ("import hashlib\nh = hashlib.sha256()\nfor h in []:\n    pass\nh.update(password)\n", [(5, "sha256")]),
+        # a hash made inside the loop body is tracked in the body
+        ("import hashlib\nfor user in users:\n    h = hashlib.md5()\n    h.update(user.password)\n", [(4, "md5")]),
+        # the iterable is evaluated before the target is rebound
+        ("import hashlib\nh = hashlib.sha1()\nfor h in [h.update(password)]:\n    pass\n", [(3, "sha1")]),
+    ],
+)
+def test_python_loops_are_followed(tmp_path, source, expected):
+    assert ks001(tmp_path, "auth.py", source) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # inside the body, h is the loop variable, not the old hash object
+        "import hashlib\nh = hashlib.sha256()\nfor h in forms:\n    h.update(password)\n",
+        "import hashlib\nh = hashlib.sha256()\nfor i, (h, k) in enumerate(pairs):\n    h.update(password)\n",
+        # a loop variable named like an imported hash function shadows it in the body
+        "from hashlib import md5\nfor md5 in helpers:\n    md5(password)\n",
+    ],
+)
+def test_python_loop_variables_are_not_flagged(tmp_path, source):
+    assert ks001(tmp_path, "safe.py", source) == []
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        # nested loops ending at the same place close from the inside out
+        (
+            "import hashlib\nh = hashlib.sha256()\nfor h in [None]:\n    h = hashlib.md5()\n"
+            "    for h in []:\n        pass\nh.update(password)\n",
+            [(7, "md5")],
+        ),
+        # else runs after zero passes, with the old binding
+        (
+            "import hashlib\nh = hashlib.sha256()\nfor h in []:\n    pass\nelse:\n    h.update(password)\n",
+            [(6, "sha256")],
+        ),
+        # a target that repeats a name keeps the binding from before the loop
+        ("import hashlib\nh = hashlib.sha256()\nfor h, h in []:\n    pass\nh.update(password)\n", [(5, "sha256")]),
+        # a comprehension over another name still uses the outer hash object
+        ("import hashlib\nh = hashlib.md5()\n[h.update(password) for _ in items]\n", [(3, "md5")]),
+        # the first iterable is evaluated outside the comprehension
+        ("import hashlib\nh = hashlib.md5()\n[h for h in [h.update(password)]]\n", [(3, "md5")]),
+        # the comprehension variable is gone afterwards
+        ("import hashlib\nh = hashlib.md5()\n[h for h in forms]\nh.update(password)\n", [(4, "md5")]),
+    ],
+)
+def test_python_nested_loops_else_and_comprehensions(tmp_path, source, expected):
+    assert ks001(tmp_path, "auth.py", source) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # the body rebinds h to something else, so the old hash does not come back
+        "import hashlib\nh = hashlib.sha256()\nfor h in [None]:\n    h = set()\nh.update(password)\n",
+        "from hashlib import md5\nfor md5 in [None]:\n    md5 = str\nmd5(password)\n",
+        # comprehension variables hide the outer hash object
+        "import hashlib\nh = hashlib.sha256()\n[h.update(password) for h in forms]\n",
+        "import hashlib\nh = hashlib.sha256()\n{k: h.update(password) for k, h in forms}\n",
+        "import hashlib\nh = hashlib.sha256()\n[x for h in forms for x in h.update(password)]\n",
+        "from hashlib import md5\n[md5(password) for md5 in helpers]\n",
+        # with ... as h rebinds h
+        "import hashlib\nh = hashlib.sha256()\nwith form() as h:\n    h.update(password)\n",
+    ],
+)
+def test_python_rebound_in_loops_and_comprehensions_is_not_flagged(tmp_path, source):
+    assert ks001(tmp_path, "safe.py", source) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # def and class rebind a name, inside a loop or not
+        "from hashlib import md5\nfor md5 in [None]:\n    def md5(v):\n        return v\nmd5(password)\n",
+        "from hashlib import md5\nfor md5 in [None]:\n    class md5:\n        pass\nmd5(password)\n",
+        "from hashlib import md5\nasync def md5(v):\n    return v\nmd5(password)\n",
+        # a module-level def or assignment also replaces the import inside functions
+        "from hashlib import md5\ndef md5(v):\n    return v\ndef f(password):\n    return md5(password)\n",
+        "from hashlib import md5\nmd5 = str\ndef f(password):\n    return md5(password)\n",
+        # except ... as h and del h end a binding
+        "import hashlib\nh = hashlib.md5()\ntry:\n    go()\nexcept E as h:\n    h.update(password)\n",
+        "import hashlib\nh = hashlib.md5()\ndel h\nh.update(password)\n",
+    ],
+)
+def test_python_declarations_except_and_del_end_a_binding(tmp_path, source):
+    assert ks001(tmp_path, "safe.py", source) == []
+
+
+def test_python_zero_pass_binding_survives_an_unrelated_def(tmp_path):
+    source = "from hashlib import md5\nfor md5 in []:\n    def other(v):\n        return v\nmd5(password)\n"
+    assert ks001(tmp_path, "auth.py", source) == [(5, "md5")]
+
+
+def test_many_updates_in_one_comprehension_stay_fast():
+    import time
+
+    n = 4000
+    text = "import hashlib\n" + "".join(f"h{i} = hashlib.md5()\n" for i in range(n))
+    text += "[(" + ",".join(f"h{i}.update(password)" for i in range(n)) + ") for _ in items]\n"
+    started = time.perf_counter()
+    findings = list(scan.ks001_weak_password_hashing("big.py", "python", text))
+    elapsed = time.perf_counter() - started
+    assert len(findings) == n
+    assert elapsed < 5
+
+
+def test_every_pycryptodome_sha3_module_is_flagged(tmp_path):
+    source = "from Crypto.Hash import SHA3_224, SHA3_384\nSHA3_224.new(password)\nSHA3_384.new(password)\n"
+    assert ks001(tmp_path, "auth.py", source) == [(2, "sha3_224"), (3, "sha3_384")]
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        # defaults, decorators and bases run before the name is replaced, outside the new scope
+        ("from hashlib import md5\ndef md5(digest=md5(password)):\n    return digest\n", [(2, "md5")]),
+        ("from hashlib import md5\ndef md5(*, digest=md5(password)):\n    return digest\n", [(2, "md5")]),
+        ("from hashlib import md5\n@register(md5(password))\ndef md5(v):\n    return v\n", [(2, "md5")]),
+        ("from hashlib import md5\nclass md5(make(md5(password))):\n    pass\n", [(2, "md5")]),
+        ("from hashlib import md5\nf = lambda digest=md5(password): digest\n", [(2, "md5")]),
+        # a parameter hides the import in the body, not in the defaults
+        ("from hashlib import md5\ndef f(md5=md5(password)):\n    return md5(password)\n", [(2, "md5")]),
+        # a default inside a function sees that function's names
+        (
+            "import hashlib\ndef f(password):\n    h = hashlib.md5()\n"
+            "    def g(x=h.update(password)):\n        return x\n",
+            [(4, "md5")],
+        ),
+        ("from hashlib import md5\nf = lambda password: md5(password)\n", [(2, "md5")]),
+    ],
+)
+def test_python_definition_time_expressions(tmp_path, source, expected):
+    assert ks001(tmp_path, "auth.py", source) == expected
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r", "\n\x0c"])
+def test_snippets_match_the_line_whatever_the_line_endings(tmp_path, newline):
+    source = f"import hashlib{newline}x = 1{newline}hashlib.md5(password){newline}"
+    (tmp_path / "a.py").write_bytes(source.encode("utf-8"))
+    finding = scan.scan_path(tmp_path).findings[0]
+    assert (finding.line, finding.snippet) == (3, "hashlib.md5(password)")
+
+
+def test_many_declarations_stay_fast():
+    import time
+
+    text = "".join(f"def f{i}():\n    pass\n" for i in range(24_000))
+    started = time.perf_counter()
+    assert list(scan.ks001_weak_password_hashing("big.py", "python", text)) == []
+    assert time.perf_counter() - started < 5

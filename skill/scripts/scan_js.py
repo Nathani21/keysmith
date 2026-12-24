@@ -49,8 +49,8 @@ SKIP_DIRS = frozenset({
 # File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
-    ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
-    ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "typescript",
+    **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
+    **dict.fromkeys((".ts", ".mts", ".cts", ".tsx"), "typescript"),
 }
 
 
@@ -95,31 +95,23 @@ def rule(rule_id: str) -> Callable:
 
 def line_index(text: str) -> tuple:
     """(lines, start offset of each line). Build once per file and reuse."""
-    starts = [0]
-    for match in re.finditer("\n", text):
-        starts.append(match.end())
-    return text.splitlines(), starts
+    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
 def snippet_at(lines: list, line: int) -> str:
     """The stripped source line, cut to MAX_SNIPPET characters."""
-    if not 1 <= line <= len(lines):
-        return ""
     stripped = lines[line - 1].strip()
     if len(stripped) > MAX_SNIPPET:
         return stripped[: MAX_SNIPPET - 3] + "..."
     return stripped
 
 
-def line_of(starts: list, offset: int) -> int:
-    """1-based line number of a character offset."""
-    return bisect.bisect_right(starts, offset)
-
-
 @functools.lru_cache(maxsize=4)
 def parse_python(text: str) -> ast.Module:
     """Parse Python once per file; every Python rule shares the tree."""
     return ast.parse(text)
+
 
 # Set again at the end of each generated script: its file name and the
 # languages it reads. Files in other languages are left to the other script.
@@ -136,8 +128,7 @@ def language_for(path: Path) -> Optional[str]:
 def iter_candidate_files(root: Path) -> Iterator[Path]:
     """Yield files under root with a known language, skipping SKIP_DIRS.
 
-    Symbolic links are never followed, so a link cannot pull files from
-    outside the project into the scan.
+    Symbolic links are never followed: they could lead outside the project.
     """
     if root.is_file():
         if language_for(root) is not None:
@@ -147,38 +138,22 @@ def iter_candidate_files(root: Path) -> Iterator[Path]:
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for name in sorted(files):
             path = Path(current) / name
-            if path.is_symlink():
-                continue
-            if language_for(path) is not None:
+            if language_for(path) is not None and not path.is_symlink():
                 yield path
 
 
 def read_source(path: Path) -> tuple:
-    """Read a source file as text.
-
-    Returns (text, None) on success or (None, reason) when the file is
-    skipped. Bytes that are not valid UTF-8 are replaced, never fatal.
-    """
+    """(text, None), or (None, reason) if the file is skipped. Invalid UTF-8 is replaced, never fatal."""
     try:
         size = path.stat().st_size
-    except OSError as error:
-        return None, f"unreadable: {error.strerror or error}"
-    if size > MAX_FILE_BYTES:
-        return None, f"too large ({size} bytes, limit {MAX_FILE_BYTES})"
-    try:
+        if size > MAX_FILE_BYTES:
+            return None, f"too large ({size} bytes, limit {MAX_FILE_BYTES})"
         data = path.read_bytes()
     except OSError as error:
         return None, f"unreadable: {error.strerror or error}"
     if b"\x00" in data[:BINARY_SNIFF_BYTES]:
         return None, "binary"
     return data.decode("utf-8", errors="replace"), None
-
-
-def relative_name(path: Path, root: Path) -> str:
-    """Path shown in reports: relative to the scan root, with forward slashes."""
-    if root.is_file():
-        return path.name
-    return path.relative_to(root).as_posix()
 
 
 def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
@@ -191,7 +166,8 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        name = relative_name(path, root)
+        # Reports show paths relative to the scan root, with forward slashes.
+        name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
             result.skipped.append({"path": name, "reason": reason})
@@ -292,41 +268,7 @@ def is_password_name(identifier: str) -> bool:
     return bool(parts & PASSWORD_WORDS) and not parts & NOT_A_PASSWORD
 
 
-def mentions_password(source: str) -> bool:
-    """True if any identifier or quoted key in a code fragment looks like a password."""
-    return any(is_password_name(w) for w in re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", source))
-
-
-def node_mentions_password(node: ast.AST) -> bool:
-    """mentions_password for a Python expression; iterative, so long ones can't recurse too deep."""
-    for child in ast.walk(node):
-        if isinstance(child, ast.Name):
-            word = child.id
-        elif isinstance(child, ast.Attribute):
-            word = child.attr
-        elif isinstance(child, ast.Constant) and isinstance(child.value, str):
-            word = child.value if re.fullmatch(r"[A-Za-z_][\w-]{0,63}", child.value) else ""
-        else:
-            continue
-        if is_password_name(word.replace("-", "_")):
-            return True
-    return False
-
-
-# ---- src/ks001_js.py ----
-
-KS001_MESSAGE = "fast hash ({algo}) applied to a password; use Argon2id, scrypt or bcrypt"
-
-JS_HASH = "md5|sha1|sha224|sha256|sha384|sha512|sha3-256|sha3-512|ripemd160"
-# Each pattern ends at the "(" whose arguments are checked for a password.
-JS_PATTERNS = (
-    # crypto.createHash('sha256').update(password)
-    re.compile(r"createHash\(\s*['\"`](" + JS_HASH + r")['\"`]\s*\)\s*\.update\s*\(", re.I),
-    # md5(password), sha256(password), CryptoJS.SHA256(password)
-    re.compile(r"(?<![\w.'\"`])(?:CryptoJS\.)?(md5|sha1|sha256|sha512|sha3)\s*\(", re.I),
-    # crypto.subtle.digest('SHA-256', encoder.encode(password))
-    re.compile(r"subtle\.digest\s*\((?=\s*['\"`](SHA-\d+)['\"`])", re.I),
-)
+# ---- src/js_helpers.py ----
 
 # Longest argument list read after a JS hash call, in characters.
 MAX_JS_ARGS = 2000
@@ -354,6 +296,31 @@ def call_arguments(text: str, open_paren: int) -> str:
         i += 1
     return text[open_paren + 1 : end]
 
+
+def line_of(starts: list, offset: int) -> int:
+    """1-based line number of a character offset."""
+    return bisect.bisect_right(starts, offset)
+
+
+def mentions_password(source: str) -> bool:
+    """True if any identifier or quoted key in a code fragment looks like a password."""
+    return any(is_password_name(w) for w in re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", source))
+
+
+# ---- src/ks001_js.py ----
+
+KS001_MESSAGE = "fast hash ({algo}) applied to a password; use Argon2id, scrypt or bcrypt"
+
+JS_HASH = "md5|sha1|sha224|sha256|sha384|sha512|sha3-256|sha3-512|ripemd160"
+# Each pattern ends at the "(" whose arguments are checked for a password.
+JS_PATTERNS = (
+    # crypto.createHash('sha256').update(password)
+    re.compile(r"createHash\(\s*['\"`](" + JS_HASH + r")['\"`]\s*\)\s*\.update\s*\(", re.I),
+    # md5(password), sha256(password), CryptoJS.SHA256(password)
+    re.compile(r"(?<![\w.'\"`])(?:CryptoJS\.)?(md5|sha1|sha256|sha512|sha3)\s*\(", re.I),
+    # crypto.subtle.digest('SHA-256', encoder.encode(password))
+    re.compile(r"subtle\.digest\s*\((?=\s*['\"`](SHA-\d+)['\"`])", re.I),
+)
 
 def _js_ks001(name: str, text: str) -> Iterator[Finding]:
     seen = set()
