@@ -29,17 +29,27 @@ MAX_SCRIPT_BYTES = 20_000
 # Each shipped script: the languages it reads, a one-line description and the
 # src/ modules it is made of, in order. A rule module goes in every script
 # whose language it handles. When a script nears MAX_SCRIPT_BYTES, split its
-# rules over a second script here (for example scan_python_2.py).
+# rules over a second script here (as with scan_python_2.py).
 TARGETS = {
     "scan_python.py": {
         "languages": ["python"],
         "describes": "Python",
         "modules": ["core", "names", "python_helpers", "ks001_python"],
     },
+    "scan_python_2.py": {
+        "languages": ["python"],
+        "describes": "Python",
+        "modules": ["core", "names", "secret_names", "ks002_python"],
+    },
     "scan_js.py": {
         "languages": ["javascript", "typescript"],
         "describes": "JavaScript and TypeScript",
         "modules": ["core", "names", "js_helpers", "ks001_js"],
+    },
+    "scan_js_2.py": {
+        "languages": ["javascript", "typescript"],
+        "describes": "JavaScript and TypeScript",
+        "modules": ["core", "names", "js_helpers", "secret_names", "ks002_js"],
     },
 }
 

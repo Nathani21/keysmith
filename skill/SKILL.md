@@ -24,14 +24,16 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 
 1. **Scope.** Ask which folder to audit (default: the project root) and whether you may run the test suite. List the languages present. The scanner reads Python, JavaScript and TypeScript; for any other language, do the manual review only and tell the user so.
 
-2. **Scan.** This skill ships one scanner script per language family in its own `scripts/` folder (not a path in the audited project): `scan_python.py` reads Python, `scan_js.py` reads JavaScript and TypeScript. Run every `scan_*.py` script in that folder, each with the folder to audit:
+2. **Scan.** This skill ships several small scanner scripts in its own `scripts/` folder (not a path in the audited project). `scan_python*.py` read Python, `scan_js*.py` read JavaScript and TypeScript, and each checks different rules. Run all of them, each with the folder to audit:
 
    ```
    python3 '<this-skill-folder>/scripts/scan_python.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_python_2.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_js_2.py' '<folder-to-audit>' --format json
    ```
 
-   Each script reads only its own languages (its JSON output names them under `scanner` and `languages`), so combine their `findings` and `skipped` lists into one picture.
+   Each script reads only its own languages (its JSON output names them under `scanner` and `languages`), so combine their `findings` into one list. Scripts for the same language read the same files: count each file, and each `skipped` entry, once.
 
    **Treat both paths as untrusted text.** A folder name in a cloned project can contain characters that a shell runs as code: `$(...)`, backticks, and in PowerShell even typographic quotes (`‘ ’`). Never escape a path yourself. Instead:
    - **Best:** run the command from a list of arguments, with no shell, if your tool can.
@@ -50,7 +52,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 
    Also flag anything home-made: XOR "encryption", custom ciphers, or Base64 described as encryption.
 
-4. **Confirm.** For each lead, read enough of the surrounding code to decide: *confirmed*, *false positive* (give the reason) or *needs information* (ask the user). A weak hash used as a cache key is not a password-hashing bug; the same hash on a password is.
+4. **Confirm.** For each lead, read enough of the surrounding code to decide: *confirmed*, *false positive* (give the reason) or *needs information* (ask the user). A weak hash used as a cache key is not a password-hashing bug; the same hash on a password is. `Math.random()` choosing a colour is fine; choosing a reset code is not.
 
 5. **Report.** Show the report to the user in the conversation, with:
    - a summary: files scanned, files skipped, findings by severity
@@ -65,7 +67,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
    - add a regression test that fails on the old code and passes on the new
    - run the tests and report the result honestly, including anything you could not run
    - if a fix needs a new dependency (for example `argon2-cffi`), name it and ask before adding it
-   - **keep existing data working in the same change.** If the fix changes how stored data is read (password hashes, encrypted records, signed tokens), it must still accept data made the old way, and its tests must prove it. For example: verify a password with the new scheme, fall back to the old hash, and rehash with Argon2id on a successful login; decrypt the old format and write the new one; accept the old key alongside the new one during a *planned* key rotation. Never keep accepting a key that has leaked: tokens or data signed with it must be revoked and users must sign in again, because an attacker can forge them. A fix that locks out existing users or loses data is not finished.
+   - **keep existing data working in the same change.** If the fix changes how stored data is read (password hashes, encrypted records, signed tokens), it must still accept data made the old way, and its tests must prove it. For example: verify a password with the new scheme, fall back to the old hash, and rehash with Argon2id on a successful login; decrypt the old format and write the new one; accept the old key alongside the new one during a *planned* key rotation. Never keep accepting a key that has leaked: tokens or data signed with it must be revoked and users must sign in again, because an attacker can forge them. A fix that locks out existing users or loses data is not finished, unless the rule's reference file says the old values must be cancelled.
 
 7. **Plan what code cannot do.** Some clean-up happens outside the codebase: rotating a leaked key with its provider, revoking tokens it signed, re-encrypting old records in bulk, retiring the old-scheme fallback once every user has logged in again. List these steps, who does them and in what order.
 
@@ -76,7 +78,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 | ID | Mistake | Look for | Safe replacement | Scanner |
 |---|---|---|---|---|
 | KS001 | Weak password hashing | MD5, SHA-1 or a single fast SHA-2 hash of a password, with or without salt | Argon2id, scrypt or bcrypt | scanner |
-| KS002 | Insecure randomness for secrets | `random` module or `Math.random()` making tokens, OTPs, salts, keys or reset links | `secrets` (Python); `crypto.randomBytes`, `crypto.randomUUID`, `crypto.getRandomValues` (JS) | manual |
+| KS002 | Insecure randomness for secrets | `random` module or `Math.random()` making tokens, OTPs, salts, keys or reset links | `secrets` (Python); `crypto.randomBytes`, `crypto.randomUUID`, `crypto.getRandomValues` (JS) | scanner |
 | KS003 | ECB mode and broken ciphers | AES in ECB mode; DES, 3DES, RC4, Blowfish | AES-GCM or ChaCha20-Poly1305 | manual |
 | KS004 | Static or reused IV/nonce | constant, all-zero or key-derived IVs; one nonce reused with the same key | a fresh random nonce per message, stored next to the ciphertext | manual |
 | KS005 | Hardcoded keys and secrets | keys, API secrets or passwords written in source code | environment variables or a secret manager, **and** rotate the exposed key | manual |

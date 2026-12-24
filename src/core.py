@@ -7,11 +7,12 @@ import json
 import os
 import re
 import sys
+import warnings
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 # Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
@@ -214,7 +215,7 @@ def main(argv: Optional[Sequence] = None) -> int:
     parser.add_argument("path", help="file or folder to scan")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
-
+    warnings.simplefilter("ignore")
     try:
         result = scan_path(Path(args.path))
     except FileNotFoundError as error:
