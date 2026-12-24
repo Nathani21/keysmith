@@ -3,9 +3,11 @@ from pathlib import Path
 
 import build
 import scan_js
+import scan_js_2
 import scan_python
+import scan_python_2
 
-SCRIPTS = [scan_python, scan_js]
+SCRIPTS = [scan_python, scan_python_2, scan_js, scan_js_2]
 
 SKILL_DIR = Path(__file__).resolve().parent.parent / "skill"
 SKILL_MD = SKILL_DIR / "SKILL.md"

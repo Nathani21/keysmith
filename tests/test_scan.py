@@ -149,7 +149,7 @@ def test_text_report_summary(tmp_path):
     write(tmp_path / "a.py", "FLAG\n")
     text = scan.to_text(scan.scan_path(tmp_path, rules=[fake_rule]))
     assert "a.py:1: [low] KS000 test rule" in text
-    assert text.endswith("scan_python.py 0.3.0: 1 files scanned, 1 finding")
+    assert text.endswith(f"scan_python.py {scan.VERSION}: 1 files scanned, 1 finding")
 
 
 def test_main_exit_codes(tmp_path, monkeypatch, capsys):

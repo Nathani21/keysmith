@@ -49,13 +49,15 @@ def test_script_parses_as_python_3_9(script):
 
 
 @pytest.mark.parametrize(
-    "script, filename, source, path",
+    "script, rule, filename, source",
     [
-        ("scan_python.py", "auth.py", "import hashlib\nx = hashlib.md5(password)\n", "auth.py"),
-        ("scan_js.py", "auth.js", "const h = md5(password);\n", "auth.js"),
+        ("scan_python.py", "KS001", "auth.py", "import hashlib\nx = hashlib.md5(password)\n"),
+        ("scan_python_2.py", "KS002", "auth.py", "import random\notp = random.randint(0, 9)\n"),
+        ("scan_js.py", "KS001", "auth.js", "const h = md5(password);\n"),
+        ("scan_js_2.py", "KS002", "auth.js", "const token = Math.random();\n"),
     ],
 )
-def test_script_runs_alone_from_a_temporary_file(tmp_path, script, filename, source, path):
+def test_script_runs_alone_from_a_temporary_file(tmp_path, script, rule, filename, source):
     """Copy one script into an empty folder and run it in isolated mode (-I), like
     Agensi does: it must not need src/, the other script or anything installed."""
     alone = tmp_path / "alone"
@@ -72,7 +74,8 @@ def test_script_runs_alone_from_a_temporary_file(tmp_path, script, filename, sou
     assert completed.returncode == 1, completed.stderr
     report = json.loads(completed.stdout)
     assert report["scanner"] == script
-    assert [(f["rule"], f["path"]) for f in report["findings"]] == [("KS001", path)]
+    assert [(f["rule"], f["path"]) for f in report["findings"]] == [(rule, filename)]
+    assert completed.stderr == ""
 
 
 def test_build_rejects_third_party_imports(tmp_path, monkeypatch):
