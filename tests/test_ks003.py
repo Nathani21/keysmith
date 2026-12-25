@@ -32,7 +32,7 @@ def found(script, filename, source, tmp_path):
         ("from Crypto.Cipher import Blowfish\nc = Blowfish.new(key, 2, iv)", (2, "Blowfish", "medium")),
         (CRYPTOGRAPHY + "c = Cipher(algorithms.AES(key), modes.ECB())", (2, "ECB", "high")),
         (CRYPTOGRAPHY + "c = Cipher(algorithms.TripleDES(key), modes.CBC(iv))", (2, "3DES", "medium")),
-        (CRYPTOGRAPHY + "c = Cipher(algorithms.TripleDES(key), modes.ECB())", (2, "3DES", "medium")),
+        (CRYPTOGRAPHY + "c = Cipher(algorithms.TripleDES(key), modes.ECB())", (2, "ECB", "high")),
         (CRYPTOGRAPHY + "c = Cipher(algorithms.ARC4(key), mode=None)", (2, "RC4", "high")),
         ("from cryptography.hazmat.primitives.ciphers.modes import ECB\nc = Cipher(a, ECB())", (2, "ECB", "high")),
         (
@@ -115,3 +115,58 @@ def test_js_large_files_stay_fast():
     elapsed = time.perf_counter() - started
     assert findings == 20_000
     assert elapsed < 5
+
+
+# --- Review follow-ups (PR #10) ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("from Crypto.Cipher import AES\nc = AES.new(key=k)", (2, "AES.new()", "high")),
+        ("from Crypto.Cipher import DES\nok = DES.new(k, DES.MODE_CBC, iv).encrypt(x) == stored", (2, "DES", "high")),
+        ("from Crypto.Cipher import AES\nok = AES.new(k, AES.MODE_ECB).encrypt(x) == stored", (2, "ECB", "high")),
+        (CRYPTOGRAPHY + "c = (algorithms.TripleDES(k), algorithms.ARC4(k))", (2, "RC4", "high")),
+        (CRYPTOGRAPHY + "c = (algorithms.ARC4(k), algorithms.TripleDES(k))", (2, "RC4", "high")),
+    ],
+)
+def test_python_review_forms_are_flagged(tmp_path, source, expected):
+    assert found(py, "crypt.py", source, tmp_path) == [expected]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from Crypto.Cipher import AES\nc = AES.new(key=k, mode=m)",
+        "from Crypto.Cipher import AES\nc = AES.new(k, **options)",
+        "from Crypto.Cipher import AES\nif mode in (AES.MODE_ECB, None):\n    raise ValueError",
+    ],
+)
+def test_python_review_look_alikes_are_not_flagged(tmp_path, source):
+    assert found(py, "safe.py", source, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("const c = createCipheriv('des-ede3-ecb', key, null);", (1, "ECB", "high")),
+        ("CryptoJS.TripleDES.encrypt(m, k, { mode: CryptoJS.mode.ECB });", (1, "ECB", "high")),
+        ("const c = [createCipheriv('des-ede3-cbc', k, i), createCipheriv('rc4', k, '')];", (1, "RC4", "high")),
+        ("const algos = ['aes-128-ecb'];\ncreateCipheriv(algos[0], key, null);", (1, "ECB", "high")),
+        ("const BLOCK_CIPHER = 'des-cbc';\ncreateCipheriv(BLOCK_CIPHER, key, iv);", (1, "DES", "high")),
+    ],
+)
+def test_js_review_forms_are_flagged(tmp_path, source, expected):
+    assert found(js, "crypt.ts", source, tmp_path) == [expected]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const c = forge.cipher\n  .createCipher('AES-GCM', key);",
+        "const DENY = ['rc4'];\ncreateCipheriv('aes-256-gcm', key, iv);",
+        "const blockedCiphers: Set<string> = new Set(['bf-cbc', 'des']);\ncreateCipheriv('aes-256-gcm', key, iv);",
+    ],
+)
+def test_js_review_look_alikes_are_not_flagged(tmp_path, source):
+    assert found(js, "safe.ts", source, tmp_path) == []

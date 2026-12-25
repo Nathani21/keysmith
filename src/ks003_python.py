@@ -58,9 +58,20 @@ def _cipher_problem(call: ast.Call, names: dict) -> tuple:
         return "high", BROKEN_MESSAGE.format(cipher=BROKEN[cipher])
     if cipher in OUTDATED:
         return "medium", OUTDATED_MESSAGE.format(cipher=OUTDATED[cipher])
-    if cipher == "AES" and match.group(1) and len(call.args) == 1 and not call.keywords:
+    if cipher == "AES" and match.group(1) and len(call.args) < 2 and all(
+        keyword.arg == "key" for keyword in call.keywords
+    ):
         return "high", "AES.new() without a mode means ECB in PyCrypto; " + ECB_MESSAGE
     return "", ""
+
+
+def _keep_worst(problems: dict, line: int, severity: str, message: str) -> None:
+    """One finding per line: the most severe, and on a tie the weak cipher rather than how it is used."""
+    def rank(found: tuple) -> tuple:
+        return found[0] == "high", ECB_MESSAGE not in found[1]
+
+    if line not in problems or rank((severity, message)) > rank(problems[line]):
+        problems[line] = severity, message
 
 
 @rule("KS003")
@@ -71,20 +82,22 @@ def ks003_weak_ciphers(name: str, language: str, text: str) -> Iterator[Finding]
     tree = parse_python(text)
     names = _imported_names(tree)
     lines, _ = line_index(text)
-    problems = {}  # line -> (severity, message); a weak cipher outranks its mode
+    problems = {}  # line -> (severity, message)
     stack = [tree]
     while stack:
         node = stack.pop()
         if isinstance(node, ast.Compare):
-            continue  # if mode == AES.MODE_ECB: raise ...
+            # if mode == AES.MODE_ECB: raise ... names the constant without using it
+            for operand in [node.left, *node.comparators]:
+                parts = operand.elts if isinstance(operand, (ast.Tuple, ast.List, ast.Set)) else [operand]
+                stack.extend(part for part in parts if not ECB_CONSTANT.fullmatch(_full_name(part, names)))
+            continue
         if isinstance(node, ast.Call):
             severity, message = _cipher_problem(node, names)
-            if message == ECB_MESSAGE:
-                problems.setdefault(node.lineno, (severity, message))
-            elif message:
-                problems[node.lineno] = severity, message
+            if message:
+                _keep_worst(problems, node.lineno, severity, message)
         if isinstance(node, (ast.Attribute, ast.Name)) and ECB_CONSTANT.fullmatch(_full_name(node, names)):
-            problems.setdefault(node.lineno, ("high", ECB_MESSAGE))
+            _keep_worst(problems, node.lineno, "high", ECB_MESSAGE)
         stack.extend(ast.iter_child_nodes(node))
     for line, (severity, message) in sorted(problems.items()):
         yield Finding("KS003", severity, name, line, message, snippet_at(lines, line))
