@@ -29,6 +29,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
    ```
    python3 '<this-skill-folder>/scripts/scan_python.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_2.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_python_3.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_2.py' '<folder-to-audit>' --format json
    ```
@@ -79,7 +80,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 |---|---|---|---|---|
 | KS001 | Weak password hashing | MD5, SHA-1 or a single fast SHA-2 hash of a password, with or without salt | Argon2id, scrypt or bcrypt | scanner |
 | KS002 | Insecure randomness for secrets | `random` module or `Math.random()` making tokens, OTPs, salts, keys or reset links | `secrets` (Python); `crypto.randomBytes`, `crypto.randomUUID`, `crypto.getRandomValues` (JS) | scanner |
-| KS003 | ECB mode and broken ciphers | AES in ECB mode; DES, 3DES, RC4, Blowfish | AES-GCM or ChaCha20-Poly1305 | manual |
+| KS003 | ECB mode and broken ciphers | AES in ECB mode; DES, 3DES, RC4, RC2, Blowfish; Node's `createCipher()` | AES-GCM or ChaCha20-Poly1305 | scanner |
 | KS004 | Static or reused IV/nonce | constant, all-zero or key-derived IVs; one nonce reused with the same key | a fresh random nonce per message, stored next to the ciphertext | manual |
 | KS005 | Hardcoded keys and secrets | keys, API secrets or passwords written in source code | environment variables or a secret manager, **and** rotate the exposed key | manual |
 | KS006 | Timing-unsafe comparison | `==` or `===` on HMACs, tokens, signatures or hashes | `hmac.compare_digest` (Python); `crypto.timingSafeEqual` (Node) | manual |
