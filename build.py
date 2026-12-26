@@ -44,7 +44,12 @@ TARGETS = {
     "scan_python_3.py": {
         "languages": ["python"],
         "describes": "Python",
-        "modules": ["core", "ks003_python"],
+        "modules": ["core", "python_imports", "ks003_python"],
+    },
+    "scan_python_4.py": {
+        "languages": ["python"],
+        "describes": "Python",
+        "modules": ["core", "python_imports", "ks004_python"],
     },
     "scan_js.py": {
         "languages": ["javascript", "typescript"],
@@ -55,6 +60,11 @@ TARGETS = {
         "languages": ["javascript", "typescript"],
         "describes": "JavaScript and TypeScript",
         "modules": ["core", "names", "js_helpers", "js_mask", "secret_names", "ks002_js"],
+    },
+    "scan_js_3.py": {
+        "languages": ["javascript", "typescript"],
+        "describes": "JavaScript and TypeScript",
+        "modules": ["core", "names", "js_helpers", "js_mask", "ks004_js"],
     },
 }
 
