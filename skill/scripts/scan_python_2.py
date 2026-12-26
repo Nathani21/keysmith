@@ -31,7 +31,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 # Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
