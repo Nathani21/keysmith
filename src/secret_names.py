@@ -1,6 +1,7 @@
 """Names that hold values an attacker must not be able to guess: tokens, codes, keys, salts."""
 
-from names import PASSWORD_WORDS, is_password_name, name_parts
+from names import PASSWORD_WORDS, is_password_name
+from words import name_parts
 
 SECRET_WORDS = frozenset(
     {"token", "secret", "otp", "totp", "passcode", "pin", "nonce", "salt", "iv",

@@ -4,7 +4,8 @@ import ast
 import re
 from typing import Iterator
 
-from core import Finding, line_index, parse_python, rule, snippet_at
+from core import Finding, line_index, rule, snippet_at
+from python_tree import parse_python
 from python_imports import full_name, imported_names
 
 FIXED_IV = "this IV or nonce is always the same; make a new random one for every message"
@@ -60,18 +61,15 @@ def _bindings(scope: ast.AST) -> dict:
     return values
 
 
-def _attributes(tree: ast.Module) -> dict:
-    """Attribute -> values, from self.iv = ... and from iv = ... in a class body."""
-    values = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            for name, found in _bindings(node).items():
-                values.setdefault(name, []).extend(found)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+def _attributes(owner: ast.ClassDef) -> dict:
+    """Attribute -> values for one class, from self.iv = ... and from iv = ... in its body."""
+    values = _bindings(owner)
+    for node in ast.walk(owner):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             for target in getattr(node, "targets", None) or [node.target]:
                 if isinstance(target, ast.Attribute):
-                    fixed = None if isinstance(node, ast.AugAssign) else node.value
-                    values.setdefault(target.attr, []).append(fixed)
+                    known = None if isinstance(node, ast.AugAssign) else node.value
+                    values.setdefault(target.attr, []).append(known)
     return values
 
 
@@ -86,17 +84,29 @@ def _values_of(node: ast.AST, scopes: list, attributes: dict) -> tuple:
     return [], 0
 
 
-def _is_fixed(node: ast.AST, scopes: list, attributes: dict, depth: int = 0) -> bool:
-    """True if an expression has the same value on every run: literals and conversions of them."""
-    if node is None or depth > 20:
+def _is_fixed(node: ast.AST, scopes: list, attributes: dict, seen: dict) -> bool:
+    """True if an expression has the same value on every run: literals and conversions of them.
+
+    seen remembers each answer, so shared values are worked out once and loops end.
+    """
+    key = id(node), id(scopes[-1])
+    if key not in seen:
+        seen[key] = False
+        seen[key] = _find_fixed(node, scopes, attributes, seen)
+    return seen[key]
+
+
+def _find_fixed(node: ast.AST, scopes: list, attributes: dict, seen: dict) -> bool:
+    if node is None:
         return False
     if isinstance(node, ast.Constant):
         return node.value is not None
     if isinstance(node, ast.Attribute) and node.attr.lower() == "block_size":
         return True
     if isinstance(node, (ast.Name, ast.Attribute)):
-        values, _ = _values_of(node, scopes, attributes)
-        return bool(values) and all(_is_fixed(value, scopes, attributes, depth + 1) for value in values)
+        values, depth = _values_of(node, scopes, attributes)
+        outer = scopes[: len(scopes) - depth]  # a value is worked out where it was assigned
+        return bool(values) and all(_is_fixed(value, outer, attributes, seen) for value in values)
     if isinstance(node, ast.Call):
         if _called(node) not in FIXED_CALLS:
             return False
@@ -112,7 +122,7 @@ def _is_fixed(node: ast.AST, scopes: list, attributes: dict, depth: int = 0) -> 
         parts = [node.value]
     else:
         return False
-    return all(_is_fixed(part, scopes, attributes, depth + 1) for part in parts)
+    return all(_is_fixed(part, scopes, attributes, seen) for part in parts)
 
 
 def _from_key(node: ast.AST) -> bool:
@@ -150,9 +160,10 @@ def _aead_names(tree: ast.Module, names: dict) -> set:
     """Variables and attributes that hold an AESGCM, ChaCha20Poly1305, ... object."""
     found = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
             if AEAD_CLASS.fullmatch(full_name(node.value.func, names)):
-                found.update(getattr(target, "id", getattr(target, "attr", "")) for target in node.targets)
+                targets = getattr(node, "targets", None) or [node.target]
+                found.update(getattr(target, "id", getattr(target, "attr", "")) for target in targets)
     return found - {""}
 
 
@@ -163,12 +174,18 @@ def ks004_repeated_iv(name: str, language: str, text: str) -> Iterator[Finding]:
         return
     tree = parse_python(text)
     names = imported_names(tree)
-    aead, attributes = _aead_names(tree, names), _attributes(tree)
+    aead, seen = _aead_names(tree, names), {}
+    defaults = set()  # default arguments, which Python works out only once
+    for node in ast.walk(tree):
+        if isinstance(node, FUNCTIONS):
+            defaults.update(id(value) for value in node.args.defaults + node.args.kw_defaults if value)
     lines, _ = line_index(text)
     problems = {}  # line -> message
-    stack = [(tree, [_bindings(tree)])]
+    stack = [(tree, [_bindings(tree)], {})]
     while stack:
-        node, scopes = stack.pop()
+        node, scopes, attributes = stack.pop()
+        if isinstance(node, ast.ClassDef):
+            attributes = _attributes(node)
         if isinstance(node, FUNCTIONS):
             scopes = [*scopes, _bindings(node)]
         iv = _iv_argument(node, names, aead) if isinstance(node, ast.Call) else None
@@ -176,12 +193,13 @@ def ks004_repeated_iv(name: str, language: str, text: str) -> Iterator[Finding]:
             values, depth = _values_of(iv, scopes, attributes)
             # Point at the one place that needs to change: the assignment, if there is one.
             line = values[0].lineno if len(values) == 1 and values[0] is not None else iv.lineno
-            if _is_fixed(iv, scopes, attributes):
+            once = len(values) == 1 and id(values[0]) in defaults
+            if _is_fixed(iv, scopes, attributes, seen):
                 problems[line] = FIXED_IV
             elif _from_key(iv) or (len(values) == 1 and _from_key(values[0])):
                 problems[line] = KEY_IV
-            elif depth and depth == len(scopes) - 1 and any(_called(value) in RANDOM_CALLS for value in values):
+            elif (once or depth and depth == len(scopes) - 1) and any(_called(v) in RANDOM_CALLS for v in values):
                 problems[line] = REUSED_IV
-        stack.extend((child, scopes) for child in ast.iter_child_nodes(node))
+        stack.extend((child, scopes, attributes) for child in ast.iter_child_nodes(node))
     for line, message in sorted(problems.items()):
         yield Finding("KS004", "high", name, line, message, snippet_at(lines, line))

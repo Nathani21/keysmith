@@ -4,7 +4,8 @@ import ast
 import re
 from typing import Iterator
 
-from core import Finding, line_index, parse_python, rule, snippet_at
+from core import Finding, line_index, rule, snippet_at
+from python_tree import parse_python
 from python_imports import full_name, imported_names
 
 ECB_MESSAGE = "ECB mode leaks patterns, because equal blocks encrypt to equal blocks; use AES-GCM or ChaCha20-Poly1305"

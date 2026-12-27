@@ -3,7 +3,8 @@
 import ast
 from typing import Iterator
 
-from core import Finding, line_index, parse_python, rule, snippet_at
+from core import Finding, line_index, rule, snippet_at
+from python_tree import parse_python
 from secret_names import in_secret_context
 
 KS002_MESSAGE = "{call} is predictable, so an attacker can guess this value; use the secrets module"

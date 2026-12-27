@@ -154,3 +154,86 @@ def test_python_large_files_stay_fast():
     started = time.perf_counter()
     assert len(list(py.ks004_repeated_iv("a.py", "python", source))) == 1
     assert time.perf_counter() - started < 5
+
+
+# --- Review follow-ups (PR #11) ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            AES + "class A:\n    def enc(self, k):\n        self.iv = bytes(16)\n        return AES.new(k, 2, self.iv)\n"
+            "class B:\n    def __init__(self, iv):\n        self.iv = iv",
+            (5, "fixed"),
+        ),
+        (
+            AES + "iv = bytes(16)\nold = iv\ndef enc(d):\n    iv = os.urandom(16)\n    return AES.new(k, 2, old)",
+            (4, "fixed"),
+        ),
+        (GCM + "gcm: AESGCM = AESGCM(key)\nct = gcm.encrypt(bytes(12), data, None)", (4, "fixed")),
+        (AES + "def enc(d, iv=os.urandom(16)):\n    return AES.new(k, 2, iv).encrypt(d)", (3, "reused")),
+        (AES + "def enc(d, *, iv=os.urandom(16)):\n    return AES.new(k, 2, iv).encrypt(d)", (3, "reused")),
+    ],
+)
+def test_python_review_forms_are_flagged(tmp_path, source, expected):
+    assert found(py, "crypt.py", source, tmp_path) == [expected]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        GCM + "gcm: AESGCM = AESGCM(key)\nct = gcm.encrypt(os.urandom(12), data, None)",
+        AES + "iv = iv2\niv2 = iv\nc = AES.new(k, 2, iv)",
+        AES + "class A:\n    iv = bytes(16)\nclass B:\n    def enc(self):\n        return AES.new(k, 2, self.iv)",
+    ],
+)
+def test_python_review_look_alikes_are_not_flagged(tmp_path, source):
+    assert found(py, "safe.py", source, tmp_path) == []
+
+
+def test_python_shared_values_are_worked_out_once():
+    source = AES + "iv0 = b'0123456789abcdef'\n"
+    source += "".join(f"iv{i} = ({f'iv{i - 1}, ' * 20})[0]\n" for i in range(1, 9))
+    started = time.perf_counter()
+    assert len(list(py.ks004_repeated_iv("a.py", "python", source + "c = AES.new(k, 2, iv8)\n"))) == 1
+    assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            "function good(d) {\n  const iv = Buffer.alloc(16);\n  randomFillSync(iv);\n"
+            "  return createCipheriv(a, k, iv);\n}\n"
+            "function bad(d) {\n  const iv = Buffer.alloc(16);\n  return createCipheriv(a, k, iv);\n}",
+            (7, "fixed"),
+        ),
+        ("const iv = crypto.randomBytes(16);\nconst enc = data => createCipheriv(a, k, iv).update(data);", (1, "reused")),
+        (
+            "const iv = randomBytes(12);\nconst enc = (d) =>\n  crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, d);",
+            (1, "reused"),
+        ),
+        (
+            "const iv = randomBytes(16);\nclass A {\n  dec(d, iv) { return createDecipheriv(a, k, iv); }\n"
+            "  enc(d) { return createCipheriv(a, k, iv); }\n}",
+            (1, "reused"),
+        ),
+    ],
+)
+def test_js_review_forms_are_flagged(tmp_path, source, expected):
+    assert found(js, "crypt.ts", source, tmp_path) == [expected]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const iv = crypto.getRandomValues(new Uint8Array(12));\ncrypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, d);",
+        "const iv = randomBytes(16);\nif (ready(a)) {\n  createCipheriv(a, k, iv);\n}",
+        "const iv = randomBytes(16);\nconst dec = (d, iv) => createCipheriv(a, k, iv);",
+        "const iv = randomBytes(16);\nconst log = (x) => print(x)\ncrypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, d)",
+        "let iv;\nif (old) { iv = Buffer.alloc(16); } else { iv = randomBytes(16); }\ncreateCipheriv(a, k, iv);",
+    ],
+)
+def test_js_review_look_alikes_are_not_flagged(tmp_path, source):
+    assert found(js, "safe.ts", source, tmp_path) == []
