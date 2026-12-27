@@ -60,6 +60,9 @@ def test_script_parses_as_python_3_9(script):
             "crypt.py",
             "from Crypto.Cipher import AES\nc = AES.new(key, AES.MODE_CBC, bytes(16))\n",
         ),
+        ("scan_python_5.py", "KS005", "app.py", "import jwt\nt = jwt.encode(claims, 'secret')\n"),
+        ("scan_js_4.py", "KS005", "app.js", "const t = jwt.sign(claims, 'secret');\n"),
+        ("scan_secrets.py", "KS005", "app.js", "const k = 'AKIA" + "QWERTYUIOP234567';\n"),
         ("scan_js_3.py", "KS004", "crypt.js", "const c = createCipheriv(a, k, Buffer.alloc(16));\n"),
         ("scan_js.py", "KS003", "crypt.js", "const c = createCipheriv('rc4', key, '');\n"),
         ("scan_js.py", "KS001", "auth.js", "const h = md5(password);\n"),
@@ -113,6 +116,22 @@ def test_build_drops_docstrings_and_src_imports_but_keeps_comments(tmp_path, mon
     assert plain == {"import re"}
     assert froms == {}
     assert body == "# a comment\nY = X"
+
+
+def test_build_drops_function_docstrings_but_keeps_the_code(tmp_path, monkeypatch):
+    source = (
+        'def f(x):\n    """One.\n\n    Two.\n    """\n    # why\n    return x\n\n\n'
+        'def g():\n    """Only a docstring."""\n\n\n'
+        'def h():\n    """One line."""; return 1\n'
+    )
+    (tmp_path / "mod.py").write_text(source, encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    _, _, body = build.split_module("mod")
+    assert body == (
+        'def f(x):\n    # why\n    return x\n\n\n'
+        'def g():\n    """Only a docstring."""\n\n\n'
+        'def h():\n    """One line."""; return 1'
+    )
 
 
 def test_every_src_module_is_shipped():
