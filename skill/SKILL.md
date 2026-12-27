@@ -32,6 +32,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
    python3 '<this-skill-folder>/scripts/scan_python_3.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_4.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_5.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_python_6.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_2.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_3.py' '<folder-to-audit>' --format json

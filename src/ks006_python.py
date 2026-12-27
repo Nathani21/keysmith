@@ -1,6 +1,7 @@
 """KS006 for Python: secrets compared with == or !=."""
 
 import ast
+import bisect
 import re
 from typing import Iterator
 
@@ -39,6 +40,9 @@ def _parts(node: ast.AST) -> list:
             if called in WRAPPERS and node.args:
                 stack.append(node.args[0])
                 continue
+        elif isinstance(node, ast.NamedExpr):
+            stack.append(node.value)
+            continue
         elif isinstance(node, ast.JoinedStr):
             stack.extend(part.value for part in node.values if isinstance(part, ast.FormattedValue))
             continue
@@ -64,20 +68,51 @@ def _name(node: ast.AST) -> str:
     return getattr(node, "id", None) or getattr(node, "attr", None) or ""
 
 
-def _is_mac(node: ast.AST, names: dict, macs: set) -> bool:
-    """Is this value an HMAC made in this file?"""
-    return any(
-        isinstance(part, ast.Call) and MAKES_MAC.fullmatch(full_name(part.func, names))
-        or isinstance(part, (ast.Name, ast.Attribute)) and ast.unparse(part) in macs
-        for part in _parts(node)
-    )
+def _is_mac(node: ast.AST, names: dict, bindings: dict, where: tuple) -> bool:
+    """Is this value an HMAC made in this file, at this (line, column)?"""
+    for part in _parts(node):
+        if isinstance(part, ast.Call) and MAKES_MAC.fullmatch(full_name(part.func, names)):
+            return True
+        if isinstance(part, (ast.Name, ast.Attribute)):
+            given = bindings.get(ast.unparse(part), [])
+            before = bisect.bisect_left(given, (where, False))
+            # the last value given above; self.mac may also be given in a method further down
+            if before and given[before - 1][1] or not before and isinstance(part, ast.Attribute) and any(
+                is_mac for _, is_mac in given
+            ):
+                return True
+    return False
+
+
+def _bindings(nodes: list, names: dict) -> dict:
+    """Name -> [((line, column), is it an HMAC?)] for each value or parameter it is given, in order."""
+    given = []  # (position, order, name or target, value)
+    for node in nodes:
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value:
+            for target in getattr(node, "targets", None) or [node.target]:
+                given.append(((node.end_lineno, node.end_col_offset), 1, target, node.value))
+        elif isinstance(node, ast.arg):
+            given.append(((node.lineno, node.col_offset), 0, node.arg, None))
+        elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store):
+            given.append(((node.lineno, node.col_offset), 0, node, None))
+    bindings = {}
+    for where, _, target, value in sorted(given, key=lambda item: item[:2]):
+        path = target if isinstance(target, str) else ast.unparse(target)
+        # the value is read before the target's own new binding, which starts the statement
+        is_mac = value is not None and _is_mac(value, names, bindings, (value.lineno, value.col_offset))
+        bindings.setdefault(path, []).append((where, is_mac))
+    return bindings
 
 
 def _is_plain(node: ast.AST) -> bool:
-    """A literal, or a constant such as Method.PLAIN: nothing to learn from how long the comparison takes."""
-    if isinstance(node, (ast.Name, ast.Attribute)) and _name(node).isupper():
-        return not must_hide_timing(_name(node), False)
+    """A literal: nothing to learn from how long the comparison takes."""
     return isinstance(node, (ast.Constant, ast.List, ast.Tuple, ast.Dict, ast.Set, ast.Compare))
+
+
+def _is_constant(node: ast.AST) -> bool:
+    """Method.PLAIN, but not API_KEY."""
+    name = _name(node) if isinstance(node, (ast.Name, ast.Attribute)) else ""
+    return name.isupper() and not must_hide_timing(name, False)
 
 
 def _looks_for_change(left: ast.AST, right: ast.AST) -> bool:
@@ -98,30 +133,31 @@ def ks006_timing(name: str, language: str, text: str) -> Iterator[Finding]:
     tree = parse_python(text)
     nodes, names = list(ast.walk(tree)), imported_names(tree)
     uses_hmac = "hmac" in text.lower()
-    macs = set()
-    if uses_hmac:
-        for node in sorted((n for n in nodes if isinstance(n, ast.Assign)), key=lambda n: n.lineno):
-            if _is_mac(node.value, names, macs):
-                macs.update(ast.unparse(target) for target in node.targets)
+    bindings = _bindings(nodes, names) if uses_hmac else {}
     lines, _ = line_index(text)
     reported = set()
     for node in nodes:
-        if not isinstance(node, ast.Compare) or not isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
+        if not isinstance(node, ast.Compare) or node.lineno in reported:
             continue
-        left, right = node.left, node.comparators[0]
-        if _is_plain(left) or _is_plain(right) or _looks_for_change(left, right):
-            continue
-        made_here = [_is_mac(side, names, macs) for side in (left, right)]
-        if all(made_here):
-            continue  # making an HMAC of both values first is a safe way to compare them
-        if any(made_here):
-            what = "an HMAC"
-        elif any(must_hide_timing(_name(part), uses_hmac) for part in _parts(left) + _parts(right)):
-            what = "a secret"
-        else:
-            continue
-        if node.lineno not in reported:
+        operands = [node.left, *node.comparators]
+        for left, operator, right in zip(operands, node.ops, operands[1:]):
+            if not isinstance(operator, (ast.Eq, ast.NotEq)):
+                continue
+            if _is_plain(left) or _is_plain(right) or _looks_for_change(left, right):
+                continue
+            where = node.lineno, node.col_offset
+            made_here = [_is_mac(side, names, bindings, where) for side in (left, right)]
+            if all(made_here):
+                continue  # making an HMAC of both values first is a safe way to compare them
+            if any(made_here):
+                what = "an HMAC"
+            elif _is_constant(left) or _is_constant(right):
+                continue
+            elif any(must_hide_timing(_name(part), uses_hmac) for part in _parts(left) + _parts(right)):
+                what = "a secret"
+            else:
+                continue
             reported.add(node.lineno)
-            operator = "==" if isinstance(node.ops[0], ast.Eq) else "!="
-            message = what + UNSAFE.format(operator)
+            message = what + UNSAFE.format("==" if isinstance(operator, ast.Eq) else "!=")
             yield Finding("KS006", "medium", name, node.lineno, message, snippet_at(lines, node.lineno))
+            break

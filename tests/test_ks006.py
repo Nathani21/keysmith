@@ -5,7 +5,8 @@ import time
 import pytest
 
 import scan_js_5 as js
-import scan_python_3 as py
+import scan_python_6 as py
+from speed import MAX_SECONDS
 
 IMPORTS = "import hmac, hashlib, os, base64\n"
 MAC = "hmac.new(k, b, 'sha256')"
@@ -38,6 +39,12 @@ def found(script, filename, source, tmp_path):
         (f"e = base64.b64encode({MAC}.digest()).decode()\nok = e == given", 3),
         (f"self.e = {MAC}.hexdigest()\nok = self.e[:16] == given", 3),
         ("ok = hmac.digest(k, b, 'sha256') == given", 2),
+        ("e: bytes = hmac.digest(k, b, 'sha256')\nok = e == given", 3),
+        (f"if (e := {MAC}.digest()) == given:\n    pass", 2),
+        (f"if e := {MAC}.digest():\n    ok = e == given", 3),
+        (f"EXPECTED = {MAC}.digest()\nok = EXPECTED == given", 3),
+        (f"def sign(b):\n    v = {MAC}.digest()\n    return v\ndef check(b, v):\n    e = {MAC}.digest()\n    return e == v", 7),
+        (f"class A:\n    def f(self, v):\n        return self.e == v\n    def g(self):\n        self.e = {MAC}.digest()", 4),
         ("from hmac import new\nok = new(k, b, 'md5').digest() == given", 3),
     ],
 )
@@ -59,6 +66,8 @@ def test_python_hmacs_are_flagged(tmp_path, source, line):
         "ok = session['csrf_token'] == form['csrf_token']",
         "ok = secret == client.client_secret",
         "ok = signature == calculated  # hmac",
+        "ok = given == cached == API_KEY",
+        "ok = 0 < n == other or given == 'x' == y or API_KEY != given",
     ],
 )
 def test_python_secrets_are_flagged(tmp_path, source):
@@ -70,6 +79,8 @@ def test_python_secrets_are_flagged(tmp_path, source):
     [
         f"ok = hmac.compare_digest({MAC}.hexdigest(), api_key)",
         f"ok = {MAC}.digest() == {MAC}.digest()",
+        f"v = {MAC}.digest()\nv = other\nok = v == given",
+        "ok = 0 < n == other",
         "ok = api_key == '' or api_key == None or api_key != 0",
         "ok = token == END_TOKEN or token == '('",
         "ok = password == confirm_password",
@@ -102,6 +113,20 @@ def test_python_signature_needs_an_hmac_in_the_file(tmp_path):
         (f"const e = `sha256=${{{JS_MAC}}}`;\nif (x === e) {{}}", 2),
         ("const hash = createHmac('sha512', s).update(b).digest('hex')\nok = hash == req.headers['x-paystack-signature']", 2),
         ("const a = 1\nconst ok = createHmac('sha256', k)\n  .update(b)\n  .digest('hex') ===\n  given\nnext()", 4),
+        ("const e = 'sha256=' + createHmac('sha256', k).update(b).digest('hex');\nif (given === e) {}", 2),
+        (f"const EXPECTED = {JS_MAC};\nif (given === EXPECTED) {{}}", 2),
+        (f"let e;\ne = {JS_MAC}\nif (given===e) {{}}", 3),
+        (
+            f"function sign(b) {{\n  const v = {JS_MAC};\n  return v;\n}}\n"
+            f"function check(b, v) {{\n  const e = {JS_MAC};\n  return e === v;\n}}",
+            7,
+        ),
+        (
+            f"const sign = (b) => {{ const v = {JS_MAC}; return v; }};\n"
+            f"const check = ({{ b, v }}) => {{\n  const e = {JS_MAC};\n  return e === v;\n}};",
+            4,
+        ),
+        (f"const v = {JS_MAC};\nfunction f(req) {{\n  const {{ v }} = req.body;\n  const e = {JS_MAC};\n  return e === v;\n}}", 5),
         ("const hash = CryptoJS.HmacSHA256(m, k).toString();\nif (hash === given) {}", 2),
     ],
 )
@@ -117,6 +142,11 @@ def test_js_hmacs_are_flagged(tmp_path, source, line):
         "if (request.headers.get('authorization') !== `Bearer ${env.CRON_SECRET}`) return;",
         "if (hash !== process.env.FLW_SECRET_HASH) {}",
         "if (user.resetToken != token) {}",
+        "if(apiKey===given){}",
+        "if(apiKey==given){}",
+        "if(apiKey!==given){}",
+        "if(given!=apiKey){}",
+        "if (auth !== 'Bearer ' + process.env.CRON_SECRET) {}",
         "if (req.query['hub.verify_token'] === VERIFY_TOKEN) {}",
         "if (password === process.env.ADMIN_PASSWORD) {}",
         "return a ? secret === given : false;",
@@ -132,6 +162,8 @@ def test_js_secrets_are_flagged(tmp_path, source):
 @pytest.mark.parametrize(
     "source",
     [
+        f"let v = {JS_MAC};\nv = other;\nif (v === given) {{}}",
+        "if (method===SIGNATURE_PLAINTEXT) {}",
         "if (timingSafeEqual(a, Buffer.from(apiKey))) {}",
         f"const h1 = {JS_MAC};\nconst h2 = {JS_MAC};\nif (h1 === h2) {{}}",
         "if (typeof apiKey === 'string' || apiKey === undefined || apiKey == null) {}",
@@ -175,11 +207,11 @@ HOSTILE = {
 def test_js_hostile_files_stay_fast(kind):
     started = time.perf_counter()
     list(js.ks006_timing("a.js", "javascript", HOSTILE[kind]))
-    assert time.perf_counter() - started < 5
+    assert time.perf_counter() - started < MAX_SECONDS
 
 
 def test_python_large_files_stay_fast():
     source = "import hmac\n" + "\n".join(f"a{i} = hmac.new(k)\nb = a{i} == c" for i in range(6_000))
     started = time.perf_counter()
     assert len(list(py.ks006_timing("a.py", "python", source))) == 6_000
-    assert time.perf_counter() - started < 5
+    assert time.perf_counter() - started < MAX_SECONDS

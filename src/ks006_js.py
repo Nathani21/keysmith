@@ -15,10 +15,19 @@ UNSAFE = (  # {} is the operator
 )
 OPERATOR = re.compile(r"(?<![=!<>])[!=]==?(?![=>])")
 SECRET_WORD = re.compile(r"hmac|secret|token|key|passw|passphrase|sig|mac", re.I)
+MARK = re.compile(r"[()\[\]{}'\";,&|:=<>!?\n]")  # all that can end an operand, or hide its end
 MAX_SIDE = 400  # characters read on each side of a comparison
-MAX_SEARCHED = 5_000_000  # characters read per file, so hostile files stay fast
-# const name = ..., let name: string = ...
-ASSIGNED = re.compile(r"\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;,(){}]{1,60})?=(?![=>])\s*")
+MAX_SEARCHED = 1_000_000  # characters read per file, so hostile files stay fast
+# const name = ..., let name: string = ..., name = ...
+ASSIGNED = re.compile(
+    r"\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;,(){}]{1,60})?=(?![=>])\s*|(?<![\w$.])([\w$]+)\s*=(?![=>])\s*"
+)
+# (names) => or (names) {, name =>, const { names } =
+OTHER_NAMES = re.compile(
+    r"\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>|[{\[]([^{}\[\]]{0,300})[}\]]\s*=(?![=>])"
+)
+CONTROL = re.compile(r"\b(?:if|for|while|switch)\s*\Z")
+PREFIX = re.compile(r"\s*(?:(?:'[^']*'|\"[^\"]*\"|[\w$.]+)\s*\+\s*)+")  # 'sha256=' + ...
 MAKES_MAC = re.compile(r"(?:[\w$]+\s*\.\s*)?(?:createHmac|Hmac(?:MD5|SHA\d+|RIPEMD160))\s*\(")
 # what is still the same secret in another form
 SAME_VALUE = re.compile(
@@ -34,28 +43,34 @@ CHANGES = re.compile(r"\s*(?:prev|previous|next|old|new|other|this)\w*\s*(?:\.\s
 def _side(code: str, start: int, step: int) -> str:
     """The operand on one side of an operator: up to a separator that is not inside brackets."""
     opened, closed = ("([{", ")]}") if step > 0 else (")]}", "([{")
-    depth, i, quoted = 0, start, ""
-    while 0 <= i < len(code) and abs(i - start) < MAX_SIDE:
-        char = code[i]
+    window = code[start : start + MAX_SIDE] if step > 0 else code[max(0, start - MAX_SIDE + 1) : start + 1][::-1]
+    depth, end, quoted = 0, len(window), ""
+    for match in MARK.finditer(window):
+        char, offset = match.group(), match.start()
+        after = start + offset * step + 1  # what follows this character in the file
         if quoted:
             quoted = "" if char == quoted else quoted
-        elif char in "'\"":
+            continue
+        if char in "'\"":
             quoted = char
         elif char in opened:
             depth += 1
         elif char in closed:
             depth -= 1
-            if depth < 0:
-                break
-        elif char == "\n" and not depth:
+        elif depth:
+            continue
+        elif char == "\n":
             # without semicolons a line end closes the operand, unless the next line goes on with .method()
-            read = code[start:i] if step > 0 else code[i + 1 : start + 1]
-            if read.strip() and not code[i + 1 : i + MAX_SIDE].lstrip().startswith((".", "?.")):
-                break
-        elif not depth and (char in ";,&|:=<>!" or char == "?" and code[i + 1 : i + 2] != "."):
+            if not window[:offset].strip() or code[after : after + MAX_SIDE].lstrip().startswith((".", "?.")):
+                continue
+            depth = -1
+        elif char != "?" or code[after : after + 1] != ".":
+            depth = -1
+        if depth < 0:
+            end = offset
             break
-        i += step
-    side = code[start:i] if step > 0 else code[i + 1 : start]
+    i = start + end * step
+    side = code[start:i] if step > 0 else code[i + 1 : start + 1]
     return re.sub(r"\A\s*(?:return|await|case)\b", "", side)
 
 
@@ -66,7 +81,7 @@ def _names(side: str) -> list:
         if shorter == side:
             break
         side = shorter
-    side = side.strip().rstrip("!")
+    side = PREFIX.sub("", side, count=1).strip().rstrip("!")
     quoted = NAMED_IN_QUOTES.search(side)
     if quoted:
         return [quoted.group(2)]
@@ -75,20 +90,37 @@ def _names(side: str) -> list:
     return re.findall(r"([\w$]+)\s*\Z", side)
 
 
-def _is_mac(side: str, macs: set) -> bool:
-    """Is this value an HMAC made in this file?"""
-    side = side.strip()
+def _is_mac(side: str, bindings: dict, where: int) -> bool:
+    """Is this value an HMAC made in this file, at this offset?"""
+    side = re.sub(r"\A\s*(?:Buffer\s*\.\s*from\s*\(\s*)?", "", PREFIX.sub("", side, count=1))
     if side[:1] in ("'", '"'):
-        return any(_is_mac(part, macs) for part in re.findall(r"\(((?:[^()]|\([^()]*\))*)\)", side))
-    side = re.sub(r"\A(?:Buffer\s*\.\s*from\s*\(\s*)", "", side)
-    first = re.match(r"([\w$]+)\s*(?:\Z|[,)]|\??\.\s*(?:digest|toString|update|toLowerCase|slice)\b)", side)
-    return bool(MAKES_MAC.match(side) or first and first.group(1) in macs)
+        return any(_is_mac(part, bindings, where) for part in re.findall(r"\(((?:[^()]|\([^()]*\))*)\)", side))
+    if MAKES_MAC.match(side):
+        return True
+    first = re.match(r"([\w$]+)\s*(?:\Z|[,;)\n]|\??\.\s*(?:digest|toString|update|toLowerCase|slice)\b)", side)
+    given = bindings.get(first.group(1), []) if first else []
+    before = bisect.bisect_left(given, (where, False))
+    return bool(before) and given[before - 1][1]
 
 
-def _is_plain(side: str) -> bool:
-    """A literal, or a constant such as Method.PLAIN: nothing to learn from how long the comparison takes."""
+def _bindings(code: str) -> dict:
+    """Name -> [(offset, is it an HMAC?)] for each value or parameter it is given, in order."""
+    given = [(match.start(), match.group(1) or match.group(2), match.end()) for match in ASSIGNED.finditer(code)]
+    for match in OTHER_NAMES.finditer(code):
+        if not CONTROL.search(code[max(0, match.start() - 12) : match.start()]):
+            names = re.findall(r"[\w$]+", next(filter(None, match.groups()), ""))
+            given += [(match.start(), name, 0) for name in names]
+    bindings = {}
+    for offset, name, value in sorted(given):
+        is_mac = bool(value) and _is_mac(code[value : value + MAX_SIDE], bindings, offset)
+        bindings.setdefault(name, []).append((offset, is_mac))
+    return bindings
+
+
+def _is_constant(side: str) -> bool:
+    """Method.PLAIN, but not API_KEY."""
     constant = re.fullmatch(r"\s*(?:[\w$]+\s*\.\s*)*([A-Z][A-Z0-9_]*)\s*", side)
-    return bool(PLAIN.match(side) or constant and not must_hide_timing(constant.group(1), False))
+    return bool(constant) and not must_hide_timing(constant.group(1), False)
 
 
 @rule("KS006")
@@ -98,10 +130,8 @@ def ks006_timing(name: str, language: str, text: str) -> Iterator[Finding]:
         return
     code = plain_js(text)
     uses_hmac = "hmac" in code.lower()
-    macs = set()
-    for match in ASSIGNED.finditer(code) if uses_hmac else ():
-        if _is_mac(code[match.end() : match.end() + MAX_SIDE], macs):
-            macs.add(match.group(1))
+    bindings = _bindings(code) if uses_hmac else {}
+    macs = {name for name, given in bindings.items() if any(is_mac for _, is_mac in given)}
     lines, starts = line_index(text)
     # only comparisons near a word that matters are read
     names = re.finditer(r"[\w$]+", code)
@@ -115,13 +145,15 @@ def ks006_timing(name: str, language: str, text: str) -> Iterator[Finding]:
         searched += len(left) + len(right)
         if searched > MAX_SEARCHED:
             break
-        if _is_plain(left) or _is_plain(right) or CHANGES.match(left) and CHANGES.match(right):
+        if PLAIN.match(left) or PLAIN.match(right) or CHANGES.match(left) and CHANGES.match(right):
             continue
-        made_here = [_is_mac(side, macs) for side in (left, right)]
+        made_here = [_is_mac(side, bindings, match.start()) for side in (left, right)]
         if all(made_here):
             continue  # making an HMAC of both values first is a safe way to compare them
         if any(made_here):
             what = "an HMAC"
+        elif _is_constant(left) or _is_constant(right):
+            continue
         elif any(must_hide_timing(part, uses_hmac) for part in _names(left) + _names(right)):
             what = "a secret"
         else:

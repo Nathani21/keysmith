@@ -397,7 +397,7 @@ KEY_VALUE = re.compile(
 PROTOCOL_LABEL = re.compile(r"WebAppData|Bitcoin seed|ed25519 seed|mnemonic|.*PUBLIC KEY", re.S)
 ASSIGNED = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::[^=;,(){}]{1,60})?=(?![=>])\s*")
 PARAMETERS = re.compile(r"(?<!\bif )(?<!\bif)\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>")
-MAX_SEARCHED = 2_000_000  # brackets and commas read per file, so hostile files stay fast
+MAX_SEARCHED = 300_000  # brackets and commas read per file, so hostile files stay fast
 
 
 def _string_at(code: str, text: str, offset: int) -> str:

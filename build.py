@@ -44,7 +44,7 @@ TARGETS = {
     "scan_python_3.py": {
         "languages": ["python"],
         "describes": "Python",
-        "modules": ["core", "python_tree", "python_imports", "words", "skipped_paths", "compared_names", "ks003_python", "ks006_python"],
+        "modules": ["core", "python_tree", "python_imports", "ks003_python"],
     },
     "scan_python_4.py": {
         "languages": ["python"],
@@ -55,6 +55,13 @@ TARGETS = {
         "languages": ["python"],
         "describes": "Python",
         "modules": ["core", "python_tree", "python_imports", "words", "skipped_paths", "secret_lines", "secret_text", "ks005_python"],
+    },
+    "scan_python_6.py": {
+        "languages": ["python"],
+        "describes": "Python",
+        "modules": [
+            "core", "python_tree", "python_imports", "words", "skipped_paths", "compared_names", "ks006_python",
+        ],
     },
     "scan_js.py": {
         "languages": ["javascript", "typescript"],

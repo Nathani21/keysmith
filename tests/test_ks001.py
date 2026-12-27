@@ -6,6 +6,7 @@ import pytest
 
 import scan_js
 import scan_python as scan
+from speed import MAX_SECONDS
 
 
 def ks001(tmp_path: Path, filename: str, source: str) -> list:
@@ -284,7 +285,7 @@ def test_many_findings_in_one_file_stay_fast():
     findings = list(scan_js.ks001_weak_password_hashing("big.js", "javascript", text))
     elapsed = time.perf_counter() - started
     assert len(findings) == 20_000
-    assert elapsed < 5
+    assert elapsed < MAX_SECONDS
 
 
 # --- Loops (deferred from PR #6) --------------------------------------------------------
@@ -399,7 +400,7 @@ def test_many_updates_in_one_comprehension_stay_fast():
     findings = list(scan.ks001_weak_password_hashing("big.py", "python", text))
     elapsed = time.perf_counter() - started
     assert len(findings) == n
-    assert elapsed < 5
+    assert elapsed < MAX_SECONDS
 
 
 def test_every_pycryptodome_sha3_module_is_flagged(tmp_path):
@@ -445,4 +446,4 @@ def test_many_declarations_stay_fast():
     text = "".join(f"def f{i}():\n    pass\n" for i in range(24_000))
     started = time.perf_counter()
     assert list(scan.ks001_weak_password_hashing("big.py", "python", text)) == []
-    assert time.perf_counter() - started < 5
+    assert time.perf_counter() - started < MAX_SECONDS

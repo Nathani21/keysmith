@@ -12,10 +12,11 @@ import scan_python_2
 import scan_python_3
 import scan_python_4
 import scan_python_5
+import scan_python_6
 import scan_secrets
 
 SCRIPTS = [
-    scan_python, scan_python_2, scan_python_3, scan_python_4, scan_python_5,
+    scan_python, scan_python_2, scan_python_3, scan_python_4, scan_python_5, scan_python_6,
     scan_js, scan_js_2, scan_js_3, scan_js_4, scan_js_5, scan_secrets,
 ]
 
