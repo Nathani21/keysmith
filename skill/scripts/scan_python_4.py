@@ -348,6 +348,9 @@ def _attributes(owner: ast.ClassDef) -> dict:
     return values
 
 
+MAX_STEPS = 100  # followed from one value to the next
+
+
 def _values_of(node: ast.AST, scopes: list, attributes: dict) -> tuple:
     """(values a name or self.attribute can have, how many scopes out it was found)."""
     if isinstance(node, ast.Name):
@@ -359,19 +362,20 @@ def _values_of(node: ast.AST, scopes: list, attributes: dict) -> tuple:
     return [], 0
 
 
-def _is_fixed(node: ast.AST, scopes: list, attributes: dict, seen: dict) -> bool:
+def _is_fixed(node: ast.AST, scopes: list, attributes: dict, seen: dict, steps: int = 0) -> bool:
     """True if an expression has the same value on every run: literals and conversions of them.
 
     seen remembers each answer, so shared values are worked out once and loops end.
+    A chain longer than MAX_STEPS counts as not fixed, so the rest of the file is still checked.
     """
     key = id(node), id(scopes[-1])
     if key not in seen:
         seen[key] = False
-        seen[key] = _find_fixed(node, scopes, attributes, seen)
+        seen[key] = steps < MAX_STEPS and _find_fixed(node, scopes, attributes, seen, steps + 1)
     return seen[key]
 
 
-def _find_fixed(node: ast.AST, scopes: list, attributes: dict, seen: dict) -> bool:
+def _find_fixed(node: ast.AST, scopes: list, attributes: dict, seen: dict, steps: int) -> bool:
     if node is None:
         return False
     if isinstance(node, ast.Constant):
@@ -381,7 +385,7 @@ def _find_fixed(node: ast.AST, scopes: list, attributes: dict, seen: dict) -> bo
     if isinstance(node, (ast.Name, ast.Attribute)):
         values, depth = _values_of(node, scopes, attributes)
         outer = scopes[: len(scopes) - depth]  # a value is worked out where it was assigned
-        return bool(values) and all(_is_fixed(value, outer, attributes, seen) for value in values)
+        return bool(values) and all(_is_fixed(value, outer, attributes, seen, steps) for value in values)
     if isinstance(node, ast.Call):
         if _called(node) not in FIXED_CALLS:
             return False
@@ -397,7 +401,7 @@ def _find_fixed(node: ast.AST, scopes: list, attributes: dict, seen: dict) -> bo
         parts = [node.value]
     else:
         return False
-    return all(_is_fixed(part, scopes, attributes, seen) for part in parts)
+    return all(_is_fixed(part, scopes, attributes, seen, steps) for part in parts)
 
 
 def _from_key(node: ast.AST) -> bool:

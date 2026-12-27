@@ -332,7 +332,7 @@ FIXED_IV = "this IV or nonce is always the same" + NEW_IV
 KEY_IV = "this IV or nonce is taken from the key, so it repeats" + NEW_IV
 REUSED_IV = "this IV or nonce is made once and used for every message; make it inside the function that encrypts"
 
-USES_CIPHERS = re.compile(r"create(?:C|Dec)ipheriv|\bsubtle\b|CryptoJS|crypto-js|\bforge\b|\bsecretbox\b")
+USES_CIPHERS = re.compile(r"create(?:C|Dec)ipheriv|\bsubtle\b|CryptoJS|crypto\Wjs|\bforge\b|\bsecretbox\b")
 
 # Matched against plain_js() output, where the punctuation in a string is a space.
 TEXT = r"(?:'[\w ]+'|\"[\w ]+\")"
@@ -369,7 +369,7 @@ GROUP = re.compile(r"\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}")
 def _is_iv(name: str) -> bool:
     """iv, IV_HEX, staticNonce, initVector; not ivLength."""
     parts = set(name_parts(name))
-    vector = "vector" in parts and parts & {"init", "initial", "initialization"}
+    vector = "vector" in parts and parts & {"init", "initial", "initialization", "initialisation"}
     return bool(parts & {"iv", "nonce"} or vector) and not parts & {"len", "length", "size", "bytes"}
 
 
@@ -460,6 +460,8 @@ def ks004_repeated_iv(name: str, language: str, text: str) -> Iterator[Finding]:
     if language not in ("javascript", "typescript") or not USES_CIPHERS.search(text):
         return
     code = plain_js(text)
+    if not USES_CIPHERS.search(code):  # only named in a comment
+        return
     lines, starts = line_index(text)
     problems = {}  # line -> message
     stored = [match for match in STORED.finditer(code) if _is_iv(match.group(1))]

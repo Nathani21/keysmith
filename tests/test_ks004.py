@@ -209,6 +209,8 @@ def test_python_shared_values_are_worked_out_once():
             "function bad(d) {\n  const iv = Buffer.alloc(16);\n  return createCipheriv(a, k, iv);\n}",
             (7, "fixed"),
         ),
+        ("const initialisationVector = Buffer.alloc(16);\ncreateCipheriv(a, k, initialisationVector);", (1, "fixed")),
+        ("import AES from 'crypto-js/aes';\nconst iv = Buffer.alloc(16);\nAES.encrypt(d, k, { iv });", (2, "fixed")),
         ("const iv = crypto.randomBytes(16);\nconst enc = data => createCipheriv(a, k, iv).update(data);", (1, "reused")),
         (
             "const iv = randomBytes(12);\nconst enc = (d) =>\n  crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, d);",
@@ -228,6 +230,7 @@ def test_js_review_forms_are_flagged(tmp_path, source, expected):
 @pytest.mark.parametrize(
     "source",
     [
+        "// createCipheriv is not used here\nconst iv = Buffer.alloc(16);",
         "const iv = crypto.getRandomValues(new Uint8Array(12));\ncrypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, d);",
         "const iv = randomBytes(16);\nif (ready(a)) {\n  createCipheriv(a, k, iv);\n}",
         "const iv = randomBytes(16);\nconst dec = (d, iv) => createCipheriv(a, k, iv);",
@@ -237,3 +240,12 @@ def test_js_review_forms_are_flagged(tmp_path, source, expected):
 )
 def test_js_review_look_alikes_are_not_flagged(tmp_path, source):
     assert found(js, "safe.ts", source, tmp_path) == []
+
+
+def test_long_alias_chain_does_not_hide_other_findings(tmp_path):
+    chain = "\n".join(f"iv{i + 1} = iv{i}" for i in range(2000))
+    source = AES + f"iv0 = bytes(16)\n{chain}\na = AES.new(key, 2, iv2000)\nb = AES.new(key, 2, bytes(16))"
+    (tmp_path / "chain.py").write_text(source, encoding="utf-8")
+    result = py.scan_path(tmp_path, rules=[py.ks004_repeated_iv])
+    assert not result.skipped
+    assert [f.line for f in result.findings] == [2005]
