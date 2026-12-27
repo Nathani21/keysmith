@@ -4,7 +4,8 @@ import ast
 from collections import ChainMap
 from typing import Iterator
 
-from core import Finding, line_index, parse_python, rule, snippet_at
+from core import Finding, line_index, rule, snippet_at
+from python_tree import parse_python
 from python_helpers import node_mentions_password
 
 KS001_MESSAGE = "fast hash ({algo}) applied to a password; use Argon2id, scrypt or bcrypt"

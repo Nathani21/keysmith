@@ -4,7 +4,8 @@ import re
 from typing import Iterator
 
 from core import Finding, line_index, rule, snippet_at
-from js_helpers import call_arguments, line_of, mentions_password
+from js_helpers import call_arguments, line_of
+from names import is_password_name
 
 KS001_MESSAGE = "fast hash ({algo}) applied to a password; use Argon2id, scrypt or bcrypt"
 
@@ -18,6 +19,11 @@ JS_PATTERNS = (
     # crypto.subtle.digest('SHA-256', encoder.encode(password))
     re.compile(r"subtle\.digest\s*\((?=\s*['\"`](SHA-\d+)['\"`])", re.I),
 )
+
+def mentions_password(source: str) -> bool:
+    """True if any identifier or quoted key in a code fragment looks like a password."""
+    return any(is_password_name(w) for w in re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", source))
+
 
 def _js_ks001(name: str, text: str) -> Iterator[Finding]:
     seen = set()

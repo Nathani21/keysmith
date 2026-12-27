@@ -1,8 +1,6 @@
 """Scanner plumbing shared by every generated script: files, reports, command line."""
 
 import argparse
-import ast
-import functools
 import json
 import os
 import re
@@ -12,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 # Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
@@ -88,14 +86,10 @@ def snippet_at(lines: list, line: int) -> str:
     return stripped
 
 
-@functools.lru_cache(maxsize=4)
-def parse_python(text: str) -> ast.Module:
-    """Parse Python once per file; every Python rule shares the tree."""
-    return ast.parse(text)
+# Language -> function returning why a file cannot be analysed, or "".
+SOURCE_CHECKS: dict = {}
 
-
-# Set again at the end of each generated script: its file name and the
-# languages it reads. Files in other languages are left to the other script.
+# Set at the end of each generated script; other languages are left to other scripts.
 SCRIPT_NAME = "keysmith"
 ACTIVE_LANGUAGES = frozenset(LANGUAGES.values())
 
@@ -154,17 +148,10 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
             result.skipped.append({"path": name, "reason": reason})
             continue
         language = language_for(path)
-        if language == "python":
-            try:
-                parse_python(text)
-            except RecursionError:
-                result.skipped.append({"path": name, "reason": "too deeply nested to parse"})
-                continue
-            except (SyntaxError, ValueError) as error:
-                line = getattr(error, "lineno", None)
-                where = f" (line {line})" if line else ""
-                result.skipped.append({"path": name, "reason": f"not valid Python 3{where}"})
-                continue
+        problem = SOURCE_CHECKS[language](text) if language in SOURCE_CHECKS else ""
+        if problem:
+            result.skipped.append({"path": name, "reason": problem})
+            continue
         result.files_scanned += 1
         for check in active:
             try:

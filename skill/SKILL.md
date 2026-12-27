@@ -30,8 +30,10 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
    python3 '<this-skill-folder>/scripts/scan_python.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_2.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_3.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_python_4.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_2.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_js_3.py' '<folder-to-audit>' --format json
    ```
 
    Each script reads only its own languages (its JSON output names them under `scanner` and `languages`), so combine their `findings` into one list. Scripts for the same language read the same files: count each file, and each `skipped` entry, once.
@@ -81,7 +83,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 | KS001 | Weak password hashing | MD5, SHA-1 or a single fast SHA-2 hash of a password, with or without salt | Argon2id, scrypt or bcrypt | scanner |
 | KS002 | Insecure randomness for secrets | `random` module or `Math.random()` making tokens, OTPs, salts, keys or reset links | `secrets` (Python); `crypto.randomBytes`, `crypto.randomUUID`, `crypto.getRandomValues` (JS) | scanner |
 | KS003 | ECB mode and broken ciphers | AES in ECB mode; DES, 3DES, RC4, RC2, Blowfish; Node's `createCipher()` | AES-GCM or ChaCha20-Poly1305 | scanner |
-| KS004 | Static or reused IV/nonce | constant, all-zero or key-derived IVs; one nonce reused with the same key | a fresh random nonce per message, stored next to the ciphertext | manual |
+| KS004 | Static or reused IV/nonce | constant, all-zero or key-derived IVs; one nonce reused with the same key | a fresh random nonce per message, stored next to the ciphertext | scanner |
 | KS005 | Hardcoded keys and secrets | keys, API secrets or passwords written in source code | environment variables or a secret manager, **and** rotate the exposed key | manual |
 | KS006 | Timing-unsafe comparison | `==` or `===` on HMACs, tokens, signatures or hashes | `hmac.compare_digest` (Python); `crypto.timingSafeEqual` (Node) | manual |
 | KS007 | Weak key-derivation settings | PBKDF2 with low iteration counts, short or fixed salts, low scrypt cost | the current values in the OWASP Password Storage Cheat Sheet; random salt of 16+ bytes | manual |

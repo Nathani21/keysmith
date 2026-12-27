@@ -54,6 +54,13 @@ def test_script_parses_as_python_3_9(script):
         ("scan_python.py", "KS001", "auth.py", "import hashlib\nx = hashlib.md5(password)\n"),
         ("scan_python_2.py", "KS002", "auth.py", "import random\notp = random.randint(0, 9)\n"),
         ("scan_python_3.py", "KS003", "crypt.py", "from Crypto.Cipher import DES\nc = DES.new(key)\n"),
+        (
+            "scan_python_4.py",
+            "KS004",
+            "crypt.py",
+            "from Crypto.Cipher import AES\nc = AES.new(key, AES.MODE_CBC, bytes(16))\n",
+        ),
+        ("scan_js_3.py", "KS004", "crypt.js", "const c = createCipheriv(a, k, Buffer.alloc(16));\n"),
         ("scan_js.py", "KS003", "crypt.js", "const c = createCipheriv('rc4', key, '');\n"),
         ("scan_js.py", "KS001", "auth.js", "const h = md5(password);\n"),
         ("scan_js_2.py", "KS002", "auth.js", "const token = Math.random();\n"),
