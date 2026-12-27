@@ -39,7 +39,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
    python3 '<this-skill-folder>/scripts/scan_secrets.py' '<folder-to-audit>' --format json
    ```
 
-   Each script reads only its own languages (its JSON output names them under `scanner` and `languages`), so combine their `findings` into one list. Scripts for the same language read the same files: count each file, and each `skipped` entry, once. Two findings with the same rule, file and line are one finding: keep the higher severity. KS005 snippets hide the text of strings; other rules show the source line as written, so mask any key or password in those yourself.
+   Each script reads only its own languages (its JSON output names them under `scanner` and `languages`), so combine their `findings` into one list. Scripts for the same language read the same files: count each file, and each `skipped` entry, once. If two scripts report the same rule, file and line, open the line: the same secret is one finding, with the higher severity; different secrets are separate findings. A script reports only the most severe problem on a line, so check the rest of that line too. KS005 snippets hide the text of strings; other rules show the source line as written, so mask any key or password in those yourself.
 
    **Treat both paths as untrusted text.** A folder name in a cloned project can contain characters that a shell runs as code: `$(...)`, backticks, and in PowerShell even typographic quotes (`‘ ’`). Never escape a path yourself. Instead:
    - **Best:** run the command from a list of arguments, with no shell, if your tool can.

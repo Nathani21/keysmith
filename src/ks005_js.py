@@ -4,9 +4,9 @@ import bisect
 import re
 from typing import Iterator
 
-from core import Finding, line_index, rule, snippet_at
+from core import Finding, line_index, rule
 from js_mask import plain_js
-from secret_lines import IN_CODE, TEST_FILE, masked
+from secret_lines import IN_CODE, TEST_FILE, secret_findings
 from secret_text import is_real_default, is_secret_value, names_a_secret
 
 STORED = "a password, key or token" + IN_CODE
@@ -37,7 +37,7 @@ KEY_VALUE = re.compile(
 )
 PROTOCOL_LABEL = re.compile(r"WebAppData|Bitcoin seed|ed25519 seed|mnemonic|.*PUBLIC KEY", re.S)
 ASSIGNED = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::[^=;,(){}]{1,60})?=(?![=>])\s*")
-PARAMETERS = re.compile(r"(?<!\bif )(?<!\bif)\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|([\w$]+)\s*=>")
+PARAMETERS = re.compile(r"(?<!\bif )(?<!\bif)\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>")
 MAX_SEARCHED = 2_000_000  # brackets and commas read per file, so hostile files stay fast
 
 
@@ -45,7 +45,7 @@ def _string_at(code: str, text: str, offset: int) -> str:
     """The text of the string literal that starts at this offset; "" for a template literal with code in it."""
     end = code.find(code[offset], offset + 1)
     value = text[offset + 1 : end] if end > 0 else ""
-    return "" if text[offset] == "`" and "${" in value else value
+    return "" if text[offset] == "`" and "${" in value else re.sub(r"\\(.)", r"\1", value)
 
 
 def _second_argument(code: str, start: int) -> tuple:
@@ -87,15 +87,19 @@ def ks005_hardcoded_secret(name: str, language: str, text: str) -> Iterator[Find
     if language not in ("javascript", "typescript") or TEST_FILE.search(name):
         return
     lines, starts = line_index(text)
-    problems = {}  # line -> (severity, message); the first one found for a line is kept
+    found = []  # (line, severity, message, secret)
+
+    def add(severity, message, offset):
+        found.append((bisect.bisect_right(starts, offset), severity, message, _string_at(code, text, offset)))
+
     code = plain_js(text)
     for match in SETTING_DEFAULT.finditer(code):
         if names_a_secret(match.group(1)) and is_real_default(_string_at(code, text, match.end())):
-            problems.setdefault(bisect.bisect_right(starts, match.end()), ("medium", DEFAULT))
+            add("medium", DEFAULT, match.end())
     for match in NAMED_VALUE.finditer(code):
         if names_a_secret(match.group(1)):
             if is_secret_value(match.group(1), _string_at(code, text, match.end())):
-                problems.setdefault(bisect.bisect_right(starts, match.end()), ("high", STORED))
+                add("high", STORED, match.end())
     keys = [match.end() for pattern in (SESSION_SECRET, ENCODED_KEY) for match in pattern.finditer(code)]
     calls, searched = list(KEY_CALL.finditer(code)), 0
     constants = _constants(code) if calls else {}
@@ -108,6 +112,5 @@ def ks005_hardcoded_secret(name: str, language: str, text: str) -> Iterator[Find
     for offset in keys:
         value = _string_at(code, text, offset) if offset >= 0 else ""
         if value and not PROTOCOL_LABEL.match(value):
-            problems.setdefault(bisect.bisect_right(starts, offset), ("high", USED))
-    for line, (severity, message) in sorted(problems.items()):
-        yield Finding("KS005", severity, name, line, message, masked(snippet_at(lines, line)))
+            add("high", USED, offset)
+    yield from secret_findings(name, lines, found)

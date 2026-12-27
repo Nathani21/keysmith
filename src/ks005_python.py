@@ -4,10 +4,10 @@ import ast
 import re
 from typing import Iterator
 
-from core import Finding, line_index, rule, snippet_at
+from core import Finding, line_index, rule
 from python_imports import full_name, imported_names
 from python_tree import parse_python
-from secret_lines import IN_CODE, TEST_FILE, masked
+from secret_lines import IN_CODE, TEST_FILE, secret_findings
 from secret_text import is_real_default, is_secret_value, names_a_secret
 
 STORED = "a password, key or token" + IN_CODE
@@ -55,7 +55,7 @@ def _literal(node: ast.AST, constants: dict) -> ast.AST:
         if _text(node):
             return node
         if isinstance(node, (ast.Name, ast.Attribute)):
-            node = constants.get(_name(node))
+            node = constants.get(ast.unparse(node))
         elif isinstance(node, ast.Call):
             called = _name(node.func)
             if called not in CONVERSIONS:
@@ -87,16 +87,20 @@ def _named_values(node: ast.AST) -> list:
 
 
 def _constants(nodes: list) -> dict:
-    """Name -> the only value it is given in this file. Parameters and changed names are left out."""
-    values = {}
+    """KEY, settings.key or Config.KEY -> the only value it is given. Parameters and changed names are left out."""
+    values, owners = {}, {}
     for node in nodes:
-        if isinstance(node, (ast.Assign, ast.AnnAssign)):
-            for name, value in _named_values(node):
-                values[name] = None if name in values else value
+        if isinstance(node, ast.ClassDef):
+            owners.update((id(child), node.name) for child in node.body)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for target in getattr(node, "targets", None) or [node.target]:
+                name, owner = ast.unparse(target), owners.get(id(node))
+                for path in [f"{prefix}.{name}" for prefix in (owner, "self", "cls")] if owner else [name]:
+                    values[path] = None if path in values else node.value
         elif isinstance(node, ast.arg):
             values[node.arg] = None
         elif isinstance(node, (ast.AugAssign, ast.For)):
-            values[_name(node.target)] = None
+            values[ast.unparse(node.target)] = None
     return values
 
 
@@ -123,23 +127,26 @@ def ks005_hardcoded_secret(name: str, language: str, text: str) -> Iterator[Find
     if language != "python" or TEST_FILE.search(name):
         return
     lines = line_index(text)[0]
-    problems = {}  # line -> (severity, message)
+    found = []  # (line, severity, message, secret)
     tree = parse_python(text)
     nodes = list(ast.walk(tree))
     names, constants = imported_names(tree), _constants(nodes)
+
+    def add(severity, message, literal):
+        found.append((literal.lineno, severity, message, _text(literal)))
+
     for node in nodes:
         setting, default = _setting_default(node, names)
         if names_a_secret(setting) and is_real_default(_text(_literal(default, constants))):
-            problems.setdefault(default.lineno, ("medium", DEFAULT))
+            add("medium", DEFAULT, _literal(default, constants))
         for stored, value in _named_values(node):
             if names_a_secret(stored) and is_secret_value(stored, _text(_literal(value, {}))):
-                problems.setdefault(value.lineno, ("high", STORED))
+                add("high", STORED, _literal(value, {}))
         if isinstance(node, ast.Call):
             called = full_name(node.func, names)
             for function, position, keyword in KEY_ARGUMENTS:
                 if re.fullmatch(function, called):
                     key = _literal(_argument(node, position, keyword), constants)
                     if key is not None and not PROTOCOL_LABELS.fullmatch(_text(key)):
-                        problems.setdefault(key.lineno, ("high", USED))
-    for line, (severity, message) in sorted(problems.items()):
-        yield Finding("KS005", severity, name, line, message, masked(snippet_at(lines, line)))
+                        add("high", USED, key)
+    yield from secret_findings(name, lines, found)

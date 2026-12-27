@@ -44,4 +44,4 @@ def is_secret_value(name: str, value: str) -> bool:
 
 def is_real_default(value: str) -> bool:
     """The app would run with this default, so any real text counts."""
-    return len(value) >= 4 and not is_placeholder(value)
+    return bool(re.search(r"\w", value)) and (len(value) < 4 or not is_placeholder(value))

@@ -4,8 +4,8 @@ import bisect
 import re
 from typing import Iterator
 
-from core import Finding, line_index, rule, snippet_at
-from secret_lines import IN_CODE, TEST_FILE, is_placeholder, masked
+from core import Finding, line_index, rule
+from secret_lines import IN_CODE, TEST_FILE, is_placeholder, secret_findings
 
 # (severity, what it is, pattern). Formats from each provider, precise enough to search a whole file.
 KNOWN_KEYS = [
@@ -23,34 +23,35 @@ KNOWN_KEYS = [
         ("medium", "a Google API key (safe in a web app only if it is restricted)", r"\bAIza[\w-]{35}(?![\w-])"),
     )
 ]
-PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----(?:\\[nr]|[\s\"'`+,()\\])*[\w+/]{40}")
+PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----(?:\\[nr]|[\s\"'`+,()\\])*[\w+/]{40,}")
 URL_PASSWORD = re.compile(
     r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|amqps?|mssql|https?|ftp)(?:\+\w+)?://"
     r"([^\s:@/'\"`{}$<>]{0,64}):([^\s:@/'\"`{}$<>]{4,128})@([\w.-]+)"
 )
 NOT_REAL = re.compile(r"example|xxxx|0000000|1234567", re.I)
-LOCAL_HOST = re.compile(r"localhost|127\.|0\.0\.0\.0|.*\bexample\b|[\w-]*\Z")
+# this machine, a name with no dot (a Docker service), or db.example.com
+LOCAL_HOST = re.compile(r"127(?:\.\d+){3}|0\.0\.0\.0|.*\bexample\b.*|[\w-]*")
 
 
 @rule("KS005")
 def ks005_known_key(name: str, language: str, text: str) -> Iterator[Finding]:
     """A provider's key, a private key or an address with a password, in code or in a comment."""
-    found = []  # (offset, severity, what it is)
+    lines, starts = line_index(text)
+    found = []  # (line, severity, message, secret)
+
+    def add(severity, what, offset, secret):
+        found.append((bisect.bisect_right(starts, offset), severity, what + IN_CODE, secret))
+
     for severity, what, pattern in KNOWN_KEYS:
         for match in pattern.finditer(text):
             if not NOT_REAL.search(match.group()):
-                found.append((match.start(), severity, what))
+                add(severity, what, match.start(), match.group())
     if not TEST_FILE.search(name):  # tests are full of throwaway keys and addresses
-        found += [(match.start(), "critical", "a private key") for match in PRIVATE_KEY.finditer(text)]
+        for match in PRIVATE_KEY.finditer(text):
+            add("critical", "a private key", match.start(), match.group())
         for match in URL_PASSWORD.finditer(text):
             user, password, host = match.groups()
-            if not (is_placeholder(password) or LOCAL_HOST.match(host) or password in (user, "password", "pass", "secret")):
-                found.append((match.start(), "critical", "an address with a password"))
-    if not found:
-        return
-    lines, starts = line_index(text)
-    problems = {}
-    for offset, severity, what in found:
-        problems.setdefault(bisect.bisect_right(starts, offset), (severity, what))
-    for line, (severity, what) in sorted(problems.items()):
-        yield Finding("KS005", severity, name, line, what + IN_CODE, masked(snippet_at(lines, line)))
+            known_default = is_placeholder(password) or password in (user, "password", "pass", "secret")
+            if not known_default and not LOCAL_HOST.fullmatch(host):
+                add("critical", "an address with a password", match.start(), password)
+    yield from secret_findings(name, lines, found)

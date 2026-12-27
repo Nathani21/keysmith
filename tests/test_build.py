@@ -118,6 +118,22 @@ def test_build_drops_docstrings_and_src_imports_but_keeps_comments(tmp_path, mon
     assert body == "# a comment\nY = X"
 
 
+def test_build_drops_function_docstrings_but_keeps_the_code(tmp_path, monkeypatch):
+    source = (
+        'def f(x):\n    """One.\n\n    Two.\n    """\n    # why\n    return x\n\n\n'
+        'def g():\n    """Only a docstring."""\n\n\n'
+        'def h():\n    """One line."""; return 1\n'
+    )
+    (tmp_path / "mod.py").write_text(source, encoding="utf-8")
+    monkeypatch.setattr(build, "SRC", tmp_path)
+    _, _, body = build.split_module("mod")
+    assert body == (
+        'def f(x):\n    # why\n    return x\n\n\n'
+        'def g():\n    """Only a docstring."""\n\n\n'
+        'def h():\n    """One line."""; return 1'
+    )
+
+
 def test_every_src_module_is_shipped():
     used = {name for target in build.TARGETS.values() for name in target["modules"]}
     assert used == {p.stem for p in build.SRC.glob("*.py")}
