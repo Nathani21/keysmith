@@ -5,7 +5,8 @@ import re
 from typing import Iterator
 
 from core import Finding, line_index, rule
-from secret_lines import IN_CODE, TEST_FILE, is_placeholder, secret_findings
+from secret_lines import IN_CODE, is_placeholder, secret_findings
+from skipped_paths import TEST_FILE
 
 # (severity, what it is, pattern). Formats from each provider, precise enough to search a whole file.
 KNOWN_KEYS = [

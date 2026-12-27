@@ -6,8 +6,9 @@ from typing import Iterator
 
 from core import Finding, line_index, rule
 from js_mask import plain_js
-from secret_lines import IN_CODE, TEST_FILE, secret_findings
+from secret_lines import IN_CODE, secret_findings
 from secret_text import is_real_default, is_secret_value, names_a_secret
+from skipped_paths import TEST_FILE
 
 STORED = "a password, key or token" + IN_CODE
 USED = "the key given to this function" + IN_CODE

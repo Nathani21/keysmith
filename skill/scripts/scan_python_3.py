@@ -29,7 +29,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 # Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
@@ -260,6 +260,54 @@ def full_name(node: ast.AST, names: dict) -> str:
     return ".".join([names[node.id], *reversed(parts)])
 
 
+# ---- src/words.py ----
+
+def name_parts(identifier: str) -> list:
+    return [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", identifier)]
+
+
+# ---- src/skipped_paths.py ----
+
+TEST_FILE = re.compile(
+    r"(?:^|/)(?:tests?|testing|__tests__|spec|e2e|fixtures?|__mocks__|mocks?|examples?|samples?|docs?)/"
+    r"|(?:^|/)(?:test_[^/]*|conftest)\.py$|[._-](?:test|spec|stories|mock)s?\.\w+$",
+    re.I,
+)
+
+
+# ---- src/compared_names.py ----
+
+# token alone is too common (parsers, language models), so it needs one of these beside it.
+TOKEN_KINDS = frozenset(
+    "access admin api app auth authentication bearer bot confirmation cron csrf deploy github hub internal invite "
+    "login magic master refresh reset secret security service session slack telegram unsubscribe verification verify "
+    "webhook xsrf".split()
+)
+KEY_KINDS = frozenset(
+    "activation admin api auth hmac internal license master secret service webhook".split()
+)
+# About a secret, or one of two versions of it: prev_token != next_token looks for a change.
+NOT_THE_SECRET = frozenset(
+    "alg algorithm arn bos class code confirm confirmed count current enum eos error expires expiry expiration field "
+    "file fingerprint format generate has header idx index internals invalid is kind label last len length level "
+    "method mode name new next old pad path placeholder prefix prev previous public ref repeat set source state "
+    "status suffix type uri url username vars version volumes wrong".split()
+)
+
+
+def must_hide_timing(name: str, uses_hmac: bool) -> bool:
+    words = set(name_parts(name))
+    if words & NOT_THE_SECRET:
+        return False
+    if words & {"secret", "apikey"} or "key" in words and words & KEY_KINDS:
+        return True
+    if "token" in words and (words & TOKEN_KINDS or name == "TOKEN"):
+        return True
+    if words & {"password", "passwd", "passphrase"}:  # password == ADMIN_PASSWORD, not password == confirmation
+        return name.isupper()
+    return uses_hmac and not name.isupper() and bool(words & {"signature", "sig", "hmac", "mac"})
+
+
 # ---- src/ks003_python.py ----
 
 ECB_MESSAGE = "ECB mode leaks patterns, because equal blocks encrypt to equal blocks; use AES-GCM or ChaCha20-Poly1305"
@@ -329,6 +377,118 @@ def ks003_weak_ciphers(name: str, language: str, text: str) -> Iterator[Finding]
         stack.extend(ast.iter_child_nodes(node))
     for line, (severity, message) in sorted(problems.items()):
         yield Finding("KS003", severity, name, line, message, snippet_at(lines, line))
+
+
+# ---- src/ks006_python.py ----
+
+UNSAFE = (  # {} is the operator
+    " is compared with {}, which stops at the first difference, so the time it takes can reveal the value; "
+    "use hmac.compare_digest()"
+)
+MAKES_MAC = re.compile(r"hmac\.(?:new|digest|HMAC)")
+# value.method() is still the same secret in another form
+SAME_VALUE = frozenset(
+    "decode digest encode finalize hex hexdigest lower removeprefix replace rstrip strip upper".split()
+)
+WRAPPERS = frozenset("b64encode bytes hexlify str urlsafe_b64encode standard_b64encode".split())
+CHANGES = frozenset({"self", "other", "old", "new", "prev", "previous"})
+
+
+def _parts(node: ast.AST) -> list:
+    found, stack = [], [node]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Call):
+            called = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+            if called in SAME_VALUE and isinstance(node.func, ast.Attribute):
+                stack.append(node.func.value)
+                if isinstance(node.func.value, ast.Name) and node.args:
+                    found.append(node)  # hmac.digest(key, ...) is a call to the module
+                continue
+            if called in WRAPPERS and node.args:
+                stack.append(node.args[0])
+                continue
+        elif isinstance(node, ast.JoinedStr):
+            stack.extend(part.value for part in node.values if isinstance(part, ast.FormattedValue))
+            continue
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+            stack.extend([node.left, node.right])
+            continue
+        elif isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+            stack.append(node.value)
+            continue
+        found.append(node)
+    return found
+
+
+def _name(node: ast.AST) -> str:
+    if isinstance(node, ast.Subscript):
+        node = node.slice
+    elif isinstance(node, ast.Call) and node.args:
+        if (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) in ("get", "getenv", "get_header"):
+            node = node.args[0]
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else ""
+    return getattr(node, "id", None) or getattr(node, "attr", None) or ""
+
+
+def _is_mac(node: ast.AST, names: dict, macs: set) -> bool:
+    return any(
+        isinstance(part, ast.Call) and MAKES_MAC.fullmatch(full_name(part.func, names))
+        or isinstance(part, (ast.Name, ast.Attribute)) and ast.unparse(part) in macs
+        for part in _parts(node)
+    )
+
+
+def _is_plain(node: ast.AST) -> bool:
+    if isinstance(node, (ast.Name, ast.Attribute)) and _name(node).isupper():
+        return not must_hide_timing(_name(node), False)
+    return isinstance(node, (ast.Constant, ast.List, ast.Tuple, ast.Dict, ast.Set, ast.Compare))
+
+
+def _looks_for_change(left: ast.AST, right: ast.AST) -> bool:
+    if not (isinstance(left, ast.Attribute) and isinstance(right, ast.Attribute) and left.attr == right.attr):
+        return False
+    owners = [name_parts(_name(side.value))[:1] for side in (left, right)]
+    return all(owner and owner[0] in CHANGES for owner in owners)
+
+
+@rule("KS006")
+def ks006_timing(name: str, language: str, text: str) -> Iterator[Finding]:
+    if language != "python" or TEST_FILE.search(name) or not re.search(r"[!=]=", text):
+        return
+    if not re.search(r"hmac|secret|token|key|passw|passphrase", text, re.I):
+        return
+    tree = parse_python(text)
+    nodes, names = list(ast.walk(tree)), imported_names(tree)
+    uses_hmac = "hmac" in text.lower()
+    macs = set()
+    if uses_hmac:
+        for node in sorted((n for n in nodes if isinstance(n, ast.Assign)), key=lambda n: n.lineno):
+            if _is_mac(node.value, names, macs):
+                macs.update(ast.unparse(target) for target in node.targets)
+    lines, _ = line_index(text)
+    reported = set()
+    for node in nodes:
+        if not isinstance(node, ast.Compare) or not isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
+            continue
+        left, right = node.left, node.comparators[0]
+        if _is_plain(left) or _is_plain(right) or _looks_for_change(left, right):
+            continue
+        made_here = [_is_mac(side, names, macs) for side in (left, right)]
+        if all(made_here):
+            continue  # making an HMAC of both values first is a safe way to compare them
+        if any(made_here):
+            what = "an HMAC"
+        elif any(must_hide_timing(_name(part), uses_hmac) for part in _parts(left) + _parts(right)):
+            what = "a secret"
+        else:
+            continue
+        if node.lineno not in reported:
+            reported.add(node.lineno)
+            operator = "==" if isinstance(node.ops[0], ast.Eq) else "!="
+            message = what + UNSAFE.format(operator)
+            yield Finding("KS006", "medium", name, node.lineno, message, snippet_at(lines, node.lineno))
 
 
 # ---- set by build.py ----
