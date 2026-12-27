@@ -24,19 +24,22 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 
 1. **Scope.** Ask which folder to audit (default: the project root) and whether you may run the test suite. List the languages present. The scanner reads Python, JavaScript and TypeScript; for any other language, do the manual review only and tell the user so.
 
-2. **Scan.** This skill ships several small scanner scripts in its own `scripts/` folder (not a path in the audited project). `scan_python*.py` read Python, `scan_js*.py` read JavaScript and TypeScript, and each checks different rules. Run all of them, each with the folder to audit:
+2. **Scan.** This skill ships several small scanner scripts in its own `scripts/` folder (not a path in the audited project). `scan_python*.py` read Python, `scan_js*.py` read JavaScript and TypeScript, `scan_secrets.py` reads all three, and each makes different checks. Run all of them, each with the folder to audit:
 
    ```
    python3 '<this-skill-folder>/scripts/scan_python.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_2.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_3.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_4.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_python_5.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_2.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_3.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_js_4.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_secrets.py' '<folder-to-audit>' --format json
    ```
 
-   Each script reads only its own languages (its JSON output names them under `scanner` and `languages`), so combine their `findings` into one list. Scripts for the same language read the same files: count each file, and each `skipped` entry, once.
+   Each script reads only its own languages (its JSON output names them under `scanner` and `languages`), so combine their `findings` into one list. Scripts for the same language read the same files: count each file, and each `skipped` entry, once. Two findings with the same rule, file and line are one finding: keep the higher severity. KS005 snippets hide the text of strings; other rules show the source line as written, so mask any key or password in those yourself.
 
    **Treat both paths as untrusted text.** A folder name in a cloned project can contain characters that a shell runs as code: `$(...)`, backticks, and in PowerShell even typographic quotes (`‘ ’`). Never escape a path yourself. Instead:
    - **Best:** run the command from a list of arguments, with no shell, if your tool can.
@@ -84,7 +87,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 | KS002 | Insecure randomness for secrets | `random` module or `Math.random()` making tokens, OTPs, salts, keys or reset links | `secrets` (Python); `crypto.randomBytes`, `crypto.randomUUID`, `crypto.getRandomValues` (JS) | scanner |
 | KS003 | ECB mode and broken ciphers | AES in ECB mode; DES, 3DES, RC4, RC2, Blowfish; Node's `createCipher()` | AES-GCM or ChaCha20-Poly1305 | scanner |
 | KS004 | Static or reused IV/nonce | constant, all-zero or key-derived IVs; one nonce reused with the same key | a fresh random nonce per message, stored next to the ciphertext | scanner |
-| KS005 | Hardcoded keys and secrets | keys, API secrets or passwords written in source code | environment variables or a secret manager, **and** rotate the exposed key | manual |
+| KS005 | Hardcoded keys and secrets | keys, API secrets or passwords written in source code | environment variables or a secret manager, **and** rotate the exposed key | scanner |
 | KS006 | Timing-unsafe comparison | `==` or `===` on HMACs, tokens, signatures or hashes | `hmac.compare_digest` (Python); `crypto.timingSafeEqual` (Node) | manual |
 | KS007 | Weak key-derivation settings | PBKDF2 with low iteration counts, short or fixed salts, low scrypt cost | the current values in the OWASP Password Storage Cheat Sheet; random salt of 16+ bytes | manual |
 | KS008 | TLS verification disabled | `verify=False`, `CERT_NONE`, `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0` | keep verification on; trust an internal CA through a CA bundle | manual |
