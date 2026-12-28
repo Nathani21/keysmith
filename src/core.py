@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 # Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000

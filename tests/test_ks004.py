@@ -6,6 +6,7 @@ import pytest
 
 import scan_js_3 as js
 import scan_python_4 as py
+from speed import MAX_SECONDS
 
 AES = "import os\nfrom Crypto.Cipher import AES\n"
 MODES = "import os\nfrom cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes\n"
@@ -146,14 +147,14 @@ def test_js_large_files_stay_fast(piece, times, after):
     started = time.perf_counter()
     count = sum(1 for _ in js.ks004_repeated_iv("a.js", "javascript", source))
     assert count == (times if "alloc" in piece else 0)
-    assert time.perf_counter() - started < 5
+    assert time.perf_counter() - started < MAX_SECONDS
 
 
 def test_python_large_files_stay_fast():
     source = AES + "iv = b'0' * 16\n" + "def f(d):\n    return AES.new(key, AES.MODE_CBC, iv)\n" * 5_000
     started = time.perf_counter()
     assert len(list(py.ks004_repeated_iv("a.py", "python", source))) == 1
-    assert time.perf_counter() - started < 5
+    assert time.perf_counter() - started < MAX_SECONDS
 
 
 # --- Review follow-ups (PR #11) ------------------------------------------------------
@@ -197,7 +198,7 @@ def test_python_shared_values_are_worked_out_once():
     source += "".join(f"iv{i} = ({f'iv{i - 1}, ' * 20})[0]\n" for i in range(1, 9))
     started = time.perf_counter()
     assert len(list(py.ks004_repeated_iv("a.py", "python", source + "c = AES.new(k, 2, iv8)\n"))) == 1
-    assert time.perf_counter() - started < 5
+    assert time.perf_counter() - started < MAX_SECONDS
 
 
 @pytest.mark.parametrize(

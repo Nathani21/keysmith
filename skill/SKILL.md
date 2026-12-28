@@ -32,10 +32,12 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
    python3 '<this-skill-folder>/scripts/scan_python_3.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_4.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_5.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_python_6.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_2.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_3.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_4.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_js_5.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_secrets.py' '<folder-to-audit>' --format json
    ```
 
@@ -88,7 +90,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 | KS003 | ECB mode and broken ciphers | AES in ECB mode; DES, 3DES, RC4, RC2, Blowfish; Node's `createCipher()` | AES-GCM or ChaCha20-Poly1305 | scanner |
 | KS004 | Static or reused IV/nonce | constant, all-zero or key-derived IVs; one nonce reused with the same key | a fresh random nonce per message, stored next to the ciphertext | scanner |
 | KS005 | Hardcoded keys and secrets | keys, API secrets or passwords written in source code | environment variables or a secret manager, **and** rotate the exposed key | scanner |
-| KS006 | Timing-unsafe comparison | `==` or `===` on HMACs, tokens, signatures or hashes | `hmac.compare_digest` (Python); `crypto.timingSafeEqual` (Node) | manual |
+| KS006 | Timing-unsafe comparison | `==` or `===` on HMACs, tokens, signatures or hashes | `hmac.compare_digest` (Python); `crypto.timingSafeEqual` (Node) | scanner |
 | KS007 | Weak key-derivation settings | PBKDF2 with low iteration counts, short or fixed salts, low scrypt cost | the current values in the OWASP Password Storage Cheat Sheet; random salt of 16+ bytes | manual |
 | KS008 | TLS verification disabled | `verify=False`, `CERT_NONE`, `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0` | keep verification on; trust an internal CA through a CA bundle | manual |
 | KS009 | JWT misuse | `alg: none` accepted, decoding without verifying, algorithms not pinned, short HMAC secrets | verify with a pinned algorithm list and a strong secret or an asymmetric key | manual |
@@ -98,7 +100,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 
 - **critical:** exploitable now and exposes secrets or many accounts (a live key in source, JWTs accepted without verification)
 - **high:** a realistic attack with modest effort (MD5 password hashes, predictable reset tokens, TLS verification off)
-- **medium:** weakens protection but needs extra conditions (ECB on short data, low PBKDF2 iterations)
+- **medium:** weakens protection but needs extra conditions (ECB on short data, low PBKDF2 iterations, a timing-unsafe comparison)
 - **low:** hardening or hygiene (2048-bit RSA where 3072 is easy)
 
 Adjust severity to the context you read: the same mistake in dead test code is lower than in a login route.

@@ -1,4 +1,4 @@
-"""Shared by the KS005 rules: placeholders, test files, and reports that never repeat a secret."""
+"""Shared by the KS005 rules: placeholders, and reports that never repeat a secret."""
 
 import re
 from typing import Iterator
@@ -6,12 +6,6 @@ from typing import Iterator
 from core import Finding, snippet_at
 
 IN_CODE = " is written in the code; move it out of the code and replace it, because everyone who reads the code has it"
-
-TEST_FILE = re.compile(
-    r"(?:^|/)(?:tests?|testing|__tests__|spec|e2e|fixtures?|__mocks__|mocks?|examples?|samples?|docs?)/"
-    r"|(?:^|/)(?:test_[^/]*|conftest)\.py$|[._-](?:test|spec|stories|mock)s?\.\w+$",
-    re.I,
-)
 
 # your-api-key, example_key, <password>, {password}, ${TOKEN}; not Flavour2024x, Pa$$w0rd or $ecret9
 PLACEHOLDER = re.compile(

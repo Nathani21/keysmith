@@ -6,6 +6,7 @@ import pytest
 
 import scan_js as js
 import scan_python_3 as py
+from speed import MAX_SECONDS
 
 CRYPTOGRAPHY = "from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes\n"
 
@@ -114,7 +115,7 @@ def test_js_large_files_stay_fast():
     findings = sum(1 for _ in js.ks003_weak_ciphers("a.js", "javascript", source))
     elapsed = time.perf_counter() - started
     assert findings == 20_000
-    assert elapsed < 5
+    assert elapsed < MAX_SECONDS
 
 
 # --- Review follow-ups (PR #10) ------------------------------------------------------

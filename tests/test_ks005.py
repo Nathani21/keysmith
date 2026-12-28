@@ -12,6 +12,7 @@ import pytest
 import scan_js_4 as js
 import scan_python_5 as py
 import scan_secrets as anywhere
+from speed import MAX_SECONDS
 
 RANDOM = "k9Jd8sLq2" * 10
 LONG = "k3jh4k5jh34k5jh3k4j5h"
@@ -271,7 +272,7 @@ def test_hostile_files_stay_fast(kind):
     started = time.perf_counter()
     list(js.ks005_hardcoded_secret("a.js", "javascript", HOSTILE[kind]))
     list(anywhere.ks005_known_key("a.js", "javascript", HOSTILE[kind]))
-    assert time.perf_counter() - started < 5
+    assert time.perf_counter() - started < MAX_SECONDS
 
 
 def test_this_file_has_no_whole_key():

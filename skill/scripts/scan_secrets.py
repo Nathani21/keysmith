@@ -28,7 +28,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 # Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
@@ -213,15 +213,18 @@ def main(argv: Optional[Sequence] = None) -> int:
     return 1 if result.findings else 0
 
 
-# ---- src/secret_lines.py ----
-
-IN_CODE = " is written in the code; move it out of the code and replace it, because everyone who reads the code has it"
+# ---- src/skipped_paths.py ----
 
 TEST_FILE = re.compile(
     r"(?:^|/)(?:tests?|testing|__tests__|spec|e2e|fixtures?|__mocks__|mocks?|examples?|samples?|docs?)/"
     r"|(?:^|/)(?:test_[^/]*|conftest)\.py$|[._-](?:test|spec|stories|mock)s?\.\w+$",
     re.I,
 )
+
+
+# ---- src/secret_lines.py ----
+
+IN_CODE = " is written in the code; move it out of the code and replace it, because everyone who reads the code has it"
 
 # your-api-key, example_key, <password>, {password}, ${TOKEN}; not Flavour2024x, Pa$$w0rd or $ecret9
 PLACEHOLDER = re.compile(

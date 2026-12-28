@@ -6,6 +6,7 @@ import pytest
 
 import scan_js_2 as js
 import scan_python_2 as py
+from speed import MAX_SECONDS
 
 PY_BAD = [
     "import random\ntoken = ''.join(random.choice(chars) for _ in range(32))",
@@ -150,7 +151,7 @@ def test_js_large_files_stay_fast(before, line, times, after, count):
     findings = sum(1 for _ in js.ks002_insecure_randomness("a.js", "javascript", source))
     elapsed = time.perf_counter() - started
     assert findings == count
-    assert elapsed < 5
+    assert elapsed < MAX_SECONDS
 
 
 # --- Review follow-ups (PR #9) -------------------------------------------------------
@@ -236,4 +237,4 @@ def test_js_awkward_files_stay_fast(piece, times, calls):
     source = piece * times + "Math.random();" * calls
     started = time.perf_counter()
     assert list(js.ks002_insecure_randomness("a.js", "javascript", source)) == []
-    assert time.perf_counter() - started < 5
+    assert time.perf_counter() - started < MAX_SECONDS
