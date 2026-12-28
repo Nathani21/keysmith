@@ -15,6 +15,10 @@ UNSAFE = (  # {} is the operator
 )
 OPERATOR = re.compile(r"(?<![=!<>])[!=]==?(?![=>])")
 SECRET_WORD = re.compile(r"hmac|secret|token|key|passw|passphrase|sig|mac", re.I)
+# value! in TypeScript, but not !value or !==
+NOT_NULL = re.compile(r"(?<=[\w$)\]])!(?!=)")
+# (name) or (name as string)
+GROUPED = re.compile(r"\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?)(?:\s+as\s+[\w$.]+)?\s*\)")
 MARK = re.compile(r"[()\[\]{}'\";,&|:=<>!?\n]")  # all that can end an operand, or hide its end
 MAX_SIDE = 400  # characters read on each side of a comparison
 MAX_SEARCHED = 1_000_000  # characters read per file, so hostile files stay fast
@@ -27,7 +31,7 @@ OTHER_NAMES = re.compile(
     r"\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>|[{\[]([^{}\[\]]{0,300})[}\]]\s*=(?![=>])"
 )
 CONTROL = re.compile(r"\b(?:if|for|while|switch)\s*\Z")
-PREFIX = re.compile(r"\s*(?:(?:'[^']*'|\"[^\"]*\"|[\w$.]+)\s*\+\s*)+")  # 'sha256=' + ...
+PREFIX = re.compile(r"\A\s*(?:(?:'[^']*'|\"[^\"]*\"|[\w$.]+)\s*\+\s*)+")  # 'sha256=' + ...
 MAKES_MAC = re.compile(r"(?:[\w$]+\s*\.\s*)?(?:createHmac|Hmac(?:MD5|SHA\d+|RIPEMD160))\s*\(")
 # what is still the same secret in another form
 SAME_VALUE = re.compile(
@@ -64,12 +68,16 @@ def _side(code: str, start: int, step: int) -> str:
             if not window[:offset].strip() or code[after : after + MAX_SIDE].lstrip().startswith((".", "?.")):
                 continue
             depth = -1
+        elif char == "!" and NOT_NULL.match(code, after - 1):
+            continue
         elif char != "?" or code[after : after + 1] != ".":
             depth = -1
         if depth < 0:
             end = offset
             break
     i = start + end * step
+    if step < 0 and code[i : i + 1] == "!" and i >= 0:
+        return ""  # !apiKey is true or false, not the key
     side = code[start:i] if step > 0 else code[i + 1 : start + 1]
     return re.sub(r"\A\s*(?:return|await|case)\b", "", side)
 
@@ -77,7 +85,9 @@ def _side(code: str, start: int, step: int) -> str:
 def _names(side: str) -> list:
     """[apiKey] for apiKey, user.apiKey, body['apiKey'], headers.get('apiKey') and `Bearer ${apiKey}`."""
     while True:
-        shorter = SAME_VALUE.sub("", side)
+        side = side.strip().rstrip("!")
+        grouped = GROUPED.fullmatch(side)
+        shorter = grouped.group(1) if grouped else SAME_VALUE.sub("", side)
         if shorter == side:
             break
         side = shorter
@@ -92,12 +102,12 @@ def _names(side: str) -> list:
 
 def _is_mac(side: str, bindings: dict, where: int) -> bool:
     """Is this value an HMAC made in this file, at this offset?"""
-    side = re.sub(r"\A\s*(?:Buffer\s*\.\s*from\s*\(\s*)?", "", PREFIX.sub("", side, count=1))
+    side = re.sub(r"\A\s*(?!\([^()]*\)\s*=>)[\s(]*(?:Buffer\s*\.\s*from\s*\(\s*)?", "", PREFIX.sub("", side, count=1))
     if side[:1] in ("'", '"'):
         return any(_is_mac(part, bindings, where) for part in re.findall(r"\(((?:[^()]|\([^()]*\))*)\)", side))
     if MAKES_MAC.match(side):
         return True
-    first = re.match(r"([\w$]+)\s*(?:\Z|[,;)\n]|\??\.\s*(?:digest|toString|update|toLowerCase|slice)\b)", side)
+    first = re.match(r"([\w$]+)!?\s*(?:\Z|[,;)\n]|as\b|\??\.\s*(?:digest|toString|update|toLowerCase|slice)\b)", side)
     given = bindings.get(first.group(1), []) if first else []
     before = bisect.bisect_left(given, (where, False))
     return bool(before) and given[before - 1][1]
