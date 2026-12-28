@@ -65,6 +65,8 @@ def test_script_parses_as_python_3_9(script):
         ("scan_secrets.py", "KS005", "app.js", "const k = 'AKIA" + "QWERTYUIOP234567';\n"),
         ("scan_python_6.py", "KS006", "app.py", "ok = api_key == API_KEY\n"),
         ("scan_js_5.py", "KS006", "app.js", "const ok = apiKey === API_KEY;\n"),
+        ("scan_python_7.py", "KS007", "app.py", "import bcrypt\ns = bcrypt.gensalt(4)\n"),
+        ("scan_js_6.py", "KS007", "app.js", "const s = bcrypt.genSaltSync(4);\n"),
         ("scan_js_3.py", "KS004", "crypt.js", "const c = createCipheriv(a, k, Buffer.alloc(16));\n"),
         ("scan_js.py", "KS003", "crypt.js", "const c = createCipheriv('rc4', key, '');\n"),
         ("scan_js.py", "KS001", "auth.js", "const h = md5(password);\n"),

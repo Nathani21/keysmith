@@ -33,11 +33,13 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
    python3 '<this-skill-folder>/scripts/scan_python_4.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_5.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_6.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_python_7.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_2.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_3.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_4.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_5.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_js_6.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_secrets.py' '<folder-to-audit>' --format json
    ```
 
@@ -91,7 +93,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 | KS004 | Static or reused IV/nonce | constant, all-zero or key-derived IVs; one nonce reused with the same key | a fresh random nonce per message, stored next to the ciphertext | scanner |
 | KS005 | Hardcoded keys and secrets | keys, API secrets or passwords written in source code | environment variables or a secret manager, **and** rotate the exposed key | scanner |
 | KS006 | Timing-unsafe comparison | `==` or `===` on HMACs, tokens, signatures or hashes | `hmac.compare_digest` (Python); `crypto.timingSafeEqual` (Node) | scanner |
-| KS007 | Weak key-derivation settings | PBKDF2 with low iteration counts, short or fixed salts, low scrypt cost | the current values in the OWASP Password Storage Cheat Sheet; random salt of 16+ bytes | manual |
+| KS007 | Weak key-derivation settings | PBKDF2 with low iteration counts, short or fixed salts, low scrypt, bcrypt or Argon2 cost | the current values in the OWASP Password Storage Cheat Sheet; random salt of 16+ bytes | scanner |
 | KS008 | TLS verification disabled | `verify=False`, `CERT_NONE`, `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0` | keep verification on; trust an internal CA through a CA bundle | manual |
 | KS009 | JWT misuse | `alg: none` accepted, decoding without verifying, algorithms not pinned, short HMAC secrets | verify with a pinned algorithm list and a strong secret or an asymmetric key | manual |
 | KS010 | Weak RSA | keys under 2048 bits; PKCS#1 v1.5 padding for encryption | 3072-bit keys (2048 at minimum); OAEP for encryption, PSS for signatures | manual |
