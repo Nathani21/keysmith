@@ -31,20 +31,16 @@ from typing import Callable, Iterator, Optional, Sequence
 
 VERSION = "0.9.0"
 
-# Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
 
-# Bytes read to decide whether a file is binary.
 BINARY_SNIFF_BYTES = 8192
 
-# Dependency, build and cache folders: not the project's own code.
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__",
     ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
     "dist", "build", ".next", "vendor",
 })
 
-# File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
     **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
@@ -71,10 +67,8 @@ class ScanResult:
     skipped: list = field(default_factory=list)
 
 
-# Every @rule, in ID order. A rule takes (path, language, text) and yields Findings.
 RULES: list = []
 
-# Longest snippet shown in a report; longer lines are cut.
 MAX_SNIPPET = 120
 
 
@@ -100,10 +94,8 @@ def snippet_at(lines: list, line: int) -> str:
     return stripped
 
 
-# Language -> function returning why a file cannot be analysed, or "".
 SOURCE_CHECKS: dict = {}
 
-# Set at the end of each generated script; other languages are left to other scripts.
 SCRIPT_NAME = "keysmith"
 ACTIVE_LANGUAGES = frozenset(LANGUAGES.values())
 
@@ -160,11 +152,11 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except RecursionError:
+            except Exception as error:  # one odd file must never cost the user the whole report
                 rule_id = getattr(check, "rule_id", "a rule")
-                result.skipped.append(
-                    {"path": name, "reason": f"{rule_id}: code too deeply nested to analyse"}
-                )
+                deep = isinstance(error, RecursionError)
+                why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
+                result.skipped.append({"path": name, "reason": f"{rule_id}: {why}"})
     result.findings.sort(key=lambda f: (f.path, f.line, f.rule))
     return result
 
@@ -321,7 +313,6 @@ def worst(problems: list) -> tuple:
 
 # ---- src/ks007_python.py ----
 
-# function | algorithm | settings, each "name position keyword value-when-left-out" ("-" where there is none)
 FUNCTIONS = [
     (re.compile(path), algorithm, [setting.split() for setting in settings.split(", ")])
     for path, algorithm, settings in (
@@ -347,17 +338,29 @@ RANDOM = re.compile(r"os\.urandom|secrets\.token_bytes|Crypto(?:dome)?\.Random\.
 
 
 def _constants(tree: ast.Module) -> dict:
-    values = {}
+    values, owners, known = {}, {}, set()
 
     def give(name, value):
         values[name] = None if name in values else value
 
+    def give_target(target, value):
+        known.add(id(target))
+        path, owner = ast.unparse(target), owners.get(id(target))
+        for name in [f"{prefix}.{path}" for prefix in (owner, "self", "cls")] if owner else [path]:
+            give(name, value)
+
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+        if isinstance(node, ast.ClassDef):  # names in a class body belong to the class
+            for statement in node.body:
+                if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                    for target in getattr(statement, "targets", None) or [statement.target]:
+                        owners[id(target)] = node.name
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             for target in getattr(node, "targets", None) or [node.target]:
-                give(getattr(target, "id", None) or getattr(target, "attr", None), node.value)
-        elif isinstance(node, (ast.AugAssign, ast.For, ast.NamedExpr)):
-            give(getattr(node.target, "id", None) or getattr(node.target, "attr", None), None)
+                if isinstance(target, (ast.Name, ast.Attribute)):
+                    give_target(target, node.value)
+        elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store) and id(node) not in known:
+            give_target(node, None)  # a loop, "a, b = ...", "a += 1", "with ... as a"
         elif isinstance(node, ast.arguments):
             names = [arg.arg for arg in [*node.posonlyargs, *node.args]]
             defaults = [None] * (len(names) - len(node.defaults)) + node.defaults
@@ -370,7 +373,7 @@ def _follow(node: ast.AST, constants: dict) -> ast.AST:
     for _ in range(5):
         if not isinstance(node, (ast.Name, ast.Attribute)):
             return node
-        node = constants.get(getattr(node, "id", None) or getattr(node, "attr", None))
+        node = constants.get(ast.unparse(node))
     return None
 
 
@@ -379,7 +382,7 @@ def _number(node: ast.AST, constants: dict, depth: int = 0) -> int:
         return node
     node = _follow(node, constants)
     if isinstance(node, ast.Constant):
-        return node.value if type(node.value) is int else None
+        return node.value if type(node.value) is int and node.value < 2**63 else None
     if isinstance(node, ast.BinOp) and depth < 5:
         left, right = _number(node.left, constants, depth + 1), _number(node.right, constants, depth + 1)
         if left is None or right is None or not (0 <= left < 2**40 and 0 <= right < 2**40):
@@ -414,7 +417,7 @@ def _salt_problem(node: ast.AST, constants: dict, names: dict) -> list:
             size = _number(node.args[0], constants) if node.args else None
             return [("low", SHORT_SALT.format(size))] if size is not None and size < 16 else []
         called = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
-        if called == "encode":
+        if called == "encode" and isinstance(node.func, ast.Attribute):
             node = _follow(node.func.value, constants)
         elif called in ("fromhex", "unhexlify", "b64decode", "bytes") and node.args:
             node = _follow(node.args[0], constants)
@@ -425,9 +428,11 @@ def _salt_problem(node: ast.AST, constants: dict, names: dict) -> list:
 
 def _werkzeug_problem(method: str) -> list:
     parts = method.split(":")
-    if parts[0] == "pbkdf2" and len(parts) == 3 and parts[2].isdigit():
+    if not all(re.fullmatch(r"[0-9]{1,12}", part) for part in parts[2 if parts[0] == "pbkdf2" else 1 :]):
+        return []
+    if parts[0] == "pbkdf2" and len(parts) == 3:
         return pbkdf2_problem(int(parts[2]), parts[1])
-    if parts[0] == "scrypt" and len(parts) == 4 and all(part.isdigit() for part in parts[1:]):
+    if parts[0] == "scrypt" and len(parts) == 4:
         return scrypt_problem(*map(int, parts[1:]))
     return []
 

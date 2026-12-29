@@ -31,20 +31,16 @@ from typing import Callable, Iterator, Optional, Sequence
 
 VERSION = "0.9.0"
 
-# Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
 
-# Bytes read to decide whether a file is binary.
 BINARY_SNIFF_BYTES = 8192
 
-# Dependency, build and cache folders: not the project's own code.
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__",
     ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
     "dist", "build", ".next", "vendor",
 })
 
-# File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
     **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
@@ -71,10 +67,8 @@ class ScanResult:
     skipped: list = field(default_factory=list)
 
 
-# Every @rule, in ID order. A rule takes (path, language, text) and yields Findings.
 RULES: list = []
 
-# Longest snippet shown in a report; longer lines are cut.
 MAX_SNIPPET = 120
 
 
@@ -100,10 +94,8 @@ def snippet_at(lines: list, line: int) -> str:
     return stripped
 
 
-# Language -> function returning why a file cannot be analysed, or "".
 SOURCE_CHECKS: dict = {}
 
-# Set at the end of each generated script; other languages are left to other scripts.
 SCRIPT_NAME = "keysmith"
 ACTIVE_LANGUAGES = frozenset(LANGUAGES.values())
 
@@ -160,11 +152,11 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except RecursionError:
+            except Exception as error:  # one odd file must never cost the user the whole report
                 rule_id = getattr(check, "rule_id", "a rule")
-                result.skipped.append(
-                    {"path": name, "reason": f"{rule_id}: code too deeply nested to analyse"}
-                )
+                deep = isinstance(error, RecursionError)
+                why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
+                result.skipped.append({"path": name, "reason": f"{rule_id}: {why}"})
     result.findings.sort(key=lambda f: (f.path, f.line, f.rule))
     return result
 
@@ -267,13 +259,11 @@ KEY_IV = "this IV or nonce is taken from the key, so it repeats; make a new rand
 REUSED_IV = "this IV or nonce is made once and used for every message; make it inside the function that encrypts"
 
 PYCRYPTO_NEW = re.compile(r"Crypto(?:dome)?\.Cipher\.\w+\.new")
-# modes.CBC(iv), modes.GCM(nonce, tag)
 IV_FIRST = re.compile(r"cryptography\..*\.modes\.(?:CBC|CTR|GCM|OFB|CFB|CFB8)")
 AEAD_CLASS = re.compile(r"cryptography\..*\.aead\.(?:AESGCM|AESCCM|AESOCB3|AESGCMSIV|ChaCha20Poly1305)")
 CHACHA = re.compile(r"cryptography\..*\.algorithms\.ChaCha20")
 IV_KEYWORDS = frozenset({"iv", "IV", "nonce", "initial_value", "initialization_vector"})
 
-# Calls that give the same bytes every time when their arguments are fixed.
 FIXED_CALLS = frozenset({"bytes", "bytearray", "fromhex", "unhexlify", "b64decode", "encode", "ljust", "rjust",
                          "zfill", "to_bytes", "range", "join", "a2b_hex"})
 RANDOM_CALLS = frozenset({"urandom", "get_random_bytes", "token_bytes", "randbytes"})

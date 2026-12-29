@@ -39,6 +39,8 @@ def found(script, filename, source, tmp_path):
         (f"{HASHLIB}hashlib.pbkdf2_hmac(hash_name='sha512', password=p, salt=s, iterations=20000)", "medium"),
         (f"{HASHLIB}N = 1000\ndef f(p, s, n=N):\n    return hashlib.pbkdf2_hmac('sha256', p, s, n)", "high"),
         (f"{HASHLIB}class A:\n    n = 1000\n    def f(self):\n        hashlib.pbkdf2_hmac('sha256', p, s, self.n)", "high"),
+        (f"{HASHLIB}class Config:\n    ROUNDS = 1000\nhashlib.pbkdf2_hmac('sha256', p, s, Config.ROUNDS)", "high"),
+        (f"{HASHLIB}from codecs import encode\nhashlib.pbkdf2_hmac('sha256', p, encode(os.urandom(16), 'hex'), 1000)", "high"),
         (f"{HASHLIB}hashlib.scrypt(p, salt=s, n=2**14, r=8, p=1)", "low"),
         (f"{HASHLIB}hashlib.scrypt(p, salt=s, n=1 << 12, r=8, p=1)", "medium"),
         (f"{HASHLIB}hashlib.scrypt(p, salt=s, n=1024, r=8, p=1)", "high"),
@@ -71,6 +73,14 @@ def test_python_low_costs_are_flagged(tmp_path, source, severity):
         f"{HASHLIB}hashlib.pbkdf2_hmac('sha256', p, os.urandom(16), 600_000)",
         f"{HASHLIB}def f(p, s, n):\n    return hashlib.pbkdf2_hmac('sha256', p, s, n)\nn = 1000",
         f"{HASHLIB}hashlib.pbkdf2_hmac('sha256', p, s, int(os.environ['ROUNDS']))",
+        f"{HASHLIB}n = 1000\nn, item = 600000, 1\nhashlib.pbkdf2_hmac('sha256', p, s, n)",
+        f"{HASHLIB}n = 1000\nfor n, item in pairs:\n    hashlib.pbkdf2_hmac('sha256', p, s, n)",
+        f"{HASHLIB}n = 1000\nn *= 600\nhashlib.pbkdf2_hmac('sha256', p, s, n)",
+        f"{HASHLIB}class Other:\n    rounds = 1000\nhashlib.pbkdf2_hmac('sha256', p, s, config.rounds)",
+        f"{HASHLIB}class Other:\n    rounds = 1000\ndef f(rounds):\n    hashlib.pbkdf2_hmac('sha256', p, s, rounds)",
+        "from werkzeug.security import generate_password_hash as g\ng(p, method='pbkdf2:sha256:\u00b2')",
+        "from werkzeug.security import generate_password_hash as g\ng(p, method='scrypt:\u00b2:8:1')",
+        "from werkzeug.security import generate_password_hash as g\ng(p, method='pbkdf2:sha256:" + "9" * 40 + "')",
         f"{HASHLIB}hashlib.scrypt(p, salt=s, n=2**17, r=8, p=1)",
         f"{HASHLIB}hashlib.scrypt(p, salt=s, n=2**14, r=8, p=5)",
         f"{HASHLIB}hashlib.scrypt(p, **options)",
@@ -121,11 +131,17 @@ def test_two_problems_in_one_call_are_one_finding(tmp_path, script, filename, so
         ("scrypt(p, s, 64, (err, key) => {});", "low"),
         ("const o = { N: 2 ** 12 };\nscrypt(p, s, 64, o, cb);", "medium"),
         ("const k = await scrypt(p, s, 1024, 8, 1, 32);", "high"),
+        ("const k = pbkdf2Sync(p, s, 1 << 32, 32, 'sha256');", "high"),
+        ("const o = { N: 1024, r: 8, p: 1, dkLen: 32 };\nconst k = scrypt(p, s, o);", "high"),
+        ("const o = { c: 1000, dkLen: 32 };\nconst k = pbkdf2(sha256, p, s, o);", "high"),
+        ("const k = CryptoJS.PBKDF2(p, s, { iterations: 310000 });", "low"),
+        ("const k = scryptSync(p, s, length);", "low"),
         ("const k = scrypt(p, s, { N: 2 ** 14, r: 8, p: 1, dkLen: 32 });", "low"),
         ("const k = pbkdf2(sha256, p, s, { c: 100000, dkLen: 32 });", "medium"),
         ("const h = await bcrypt.hash(password, 8);", "low"),
         ("const saltRounds = 5;\nconst h = bcrypt.hashSync(password, saltRounds);", "medium"),
         ("const s = await bcrypt.genSalt(4);", "high"),
+        ("const rounds = 4;\nif (rounds <= 3 || rounds >= 9 || rounds == 5) {}\nbcrypt.hash(p, rounds);", "high"),
         ("const k = CryptoJS.PBKDF2(p, s, { keySize: 256 / 32 });", "high"),
         ("const k = CryptoJS.PBKDF2(p, s, { keySize: 256 / 32, iterations: 1000 });", "high"),
         ("const h = await argon2.hash(p, { memoryCost: 1024, timeCost: 2 });", "medium"),
@@ -148,6 +164,12 @@ def test_js_low_costs_are_flagged(tmp_path, source, severity):
         "scrypt(p, s, 64, options, cb);\nscryptSync(p, s, 64, { ...options });",
         "bcrypt.hash(password, 10);\nbcrypt.hash(password, salt);\nbcrypt.genSalt();",
         "let rounds = 4;\nrounds = 12;\nbcrypt.hash(password, rounds);",
+        "let rounds = 4;\nrounds += 8;\nbcrypt.hash(password, rounds);",
+        "let rounds = 9;\nrounds++;\nbcrypt.hash(password, rounds);\nlet n = 9;\n++n;\nbcrypt.hash(password, n);",
+        "const o = { N: 1024 };\no.N = 131072;\nscryptSync(p, s, 64, o);",
+        "const o = { N: 131072, r: 8, p: 1, dkLen: 32 };\nscrypt(p, s, o);\nscrypt(p, s, unknown);",
+        "pbkdf2Sync(p, 'prefix' + randomBytes(16).toString('hex'), 600_000, 32, 'sha256');",
+        "CryptoJS.PBKDF2(p, s, { iterations: 310000, hasher: chosen });",
         "CryptoJS.PBKDF2(p, s, { iterations: 600000, hasher: CryptoJS.algo.SHA256 });",
         "argon2.hash(p);\nargon2.hash(p, { type: argon2.argon2id });\nargon2.hash(p, { memoryCost: 2 ** 16, timeCost: 3 });",
         "subtle.importKey('raw', k, { name: 'PBKDF2' }, false, ['deriveKey']);",
@@ -167,6 +189,20 @@ def test_js_weak_salts_are_flagged(tmp_path, salt, severity):
     call = "pbkdf2Sync(p, {}, 600_000, 32, 'sha256');"
     for source in (call.format(salt), f"const SALT = {salt};\n{call.format('SALT')}"):
         assert [(s, "salt" in m) for _, s, m in found(js, "app.js", source, tmp_path)] == [(severity, True)]
+
+
+@pytest.mark.parametrize(
+    "source, severity",
+    [
+        ("argon2.hash(p, { salt: Buffer.from('0123456789abcdef') });", "medium"),
+        ("argon2.hash(p, { salt: randomBytes(8), memoryCost: 65536, timeCost: 3 });", "low"),
+        ("bcrypt.hash(p, '$2b$10$abcdefghijklmnopqrstuu');", "medium"),
+        ("scryptSync(p, Buffer.from('00ff', 'hex'), 64, { N: 2 ** 17 });", "medium"),
+        ("scryptSync(p, randomBytes(8).toString('hex'), 64, { N: 2 ** 17 });", "low"),
+    ],
+)
+def test_js_salts_in_other_places_are_flagged(tmp_path, source, severity):
+    assert [(s, "salt" in m) for _, s, m in found(js, "app.js", source, tmp_path)] == [(severity, True)]
 
 
 @pytest.mark.parametrize(

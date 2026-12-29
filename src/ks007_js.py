@@ -2,7 +2,7 @@
 
 import bisect
 import re
-from typing import Iterator
+from typing import Any, Callable, Iterator
 
 from core import Finding, line_index, rule, snippet_at
 from js_mask import plain_js
@@ -21,10 +21,15 @@ ASSIGNED = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::[^=;,(){}]{1,60})?=(
 PARAMETERS = re.compile(r"\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>")
 MARK = re.compile(r"[()\[\]{}'\",;\n]")
 NUMBER = re.compile(r"(\d[\d_]*)(?:e(\d))?")
-RANDOM = re.compile(r"(?:[\w$]+\s*\.\s*)*randomBytes(?:Sync)?\s*\(\s*(\d+)\s*\)")
+# a += 1, a++, a.b = 1, a[0] = 1: the first value of a no longer holds
+CHANGED = re.compile(
+    r"(?:\+\+|--)\s*([\w$]+)|(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:(?:\.\s*[\w$]+\s*|\[[^\[\]]{0,60}\]\s*)+=(?![=>])"
+    r"|(?:[-+*/%&|^]|\*\*|<<|>>|&&|\|\||\?\?)=|\+\+|--)"
+)
+RANDOM = re.compile(r"(?:[\w$]+\s*\.\s*)*randomBytes(?:Sync)?\s*\(\s*(\d+)\s*\)(?:\s*\.\s*toString\([^()]*\))?")
 FIXED = re.compile(
     r"(?:(?:Buffer\s*\.\s*from|new\s+TextEncoder\(\s*\)\s*\.\s*encode|[\w$.]+\s*\.\s*(?:parse|encode))\s*\(\s*)?"
-    r"(['\"])[^'\"(]*\1"
+    r"(['\"])[^'\"(]*\1\s*(?:,\s*['\"][^'\"]*['\"]\s*)?\)?"
 )
 MAX_READ = 2000  # characters read for one argument list
 MAX_SEARCHED = 300_000  # brackets and commas read per file, so hostile files stay fast
@@ -37,6 +42,8 @@ class _Reader:
         self.code, self.searched, self.constants = code, 0, {}
         for match in ASSIGNED.finditer(code):
             self.constants[match.group(1)] = -1 if match.group(1) in self.constants else match.end()
+        for match in CHANGED.finditer(code):
+            self.constants[match.group(1) or match.group(2)] = -1
         for match in PARAMETERS.finditer(code):
             for name in (match.group(1) or match.group(2) or "").split(","):
                 if "=" not in name:  # a parameter with a default counts with it
@@ -85,7 +92,7 @@ class _Reader:
             left, right = (self._plain(self.follow(part)) for part in (parts.group(1), parts.group(3)))
             if left is None or right is None or parts.group(2) != "*" and right > 40 or left > 2**40:
                 return None
-            return {"**": lambda: left**right, "<<": lambda: left << right, "*": lambda: left * right}[parts.group(2)]()
+            return {"**": lambda: left**right, "<<": lambda: (left << right % 32) % 2**32, "*": lambda: left * right}[parts.group(2)]()
         return self._plain(text)
 
     @staticmethod
@@ -107,65 +114,69 @@ class _Reader:
     def salt(self, text: str) -> list:
         """[(severity, message)] for a salt."""
         text = self.follow(text)
-        made = RANDOM.match(text)
+        made = RANDOM.fullmatch(text)
         if made and int(made.group(1)[:9]) < 16:
             return [("low", SHORT_SALT.format(made.group(1)))]
-        return [("medium", FIXED_SALT)] if FIXED.match(text) else []
+        return [("medium", FIXED_SALT)] if FIXED.fullmatch(text) else []
 
 
-def _scrypt(read: _Reader, arguments: list) -> list:
-    """Node's scrypt(password, salt, length, options), scrypt-js and @noble/hashes."""
-    rest = arguments[2:]
+def _check(problem: Callable, *settings: Any) -> list:
+    """What this problem function says, or [] if a setting is not known."""
+    return [] if None in settings else problem(*settings)
+
+
+def _scrypt(read: _Reader, rest: list, sync: bool) -> list:
+    """Node's scrypt(password, salt, length, options), scrypt-js and @noble/hashes, from the third argument on."""
     if len(rest) >= 4:  # scrypt-js: N, r, p, length
-        n, r, p = (read.number(text) for text in rest[:3])
-        return scrypt_problem(n, r, p) if None not in (n, r, p) else []
+        return _check(scrypt_problem, *(read.number(text) for text in rest[:3]))
     if not rest:
         return []
-    options = {}
-    if rest[0].startswith("{"):
-        options = read.options(rest[0])
+    options, third = {}, read.follow(rest[0])
+    if third.startswith("{"):
+        options = read.options(third)
+    elif not third and len(rest) == 1 and not sync:
+        return []  # a length for Node, or options for @noble/hashes
     elif len(rest) > 1 and not re.match(r"(?:async\s*)?(?:\(|function\b|[\w$]+\s*=>)", rest[1]):
         options = read.options(rest[1])
     if options is None:
         return []
-    n = read.number(options.get("N") or options.get("cost") or "16384")
-    r = read.number(options.get("r") or options.get("blockSize") or "8")
-    p = read.number(options.get("p") or options.get("parallelization") or "1")
-    return scrypt_problem(n, r, p) if None not in (n, r, p) else []
+    names = (("N", "cost", "16384"), ("r", "blockSize", "8"), ("p", "parallelization", "1"))
+    return _check(scrypt_problem, *(read.number(options.get(a) or options.get(b) or usual) for a, b, usual in names))
 
 
 def _problems(read: _Reader, match: re.Match) -> list:
     """[(severity, message)] for one call."""
-    arguments = read.pieces(match.end())
     pbkdf2, scrypt, crypto_js, bcrypt_hash, bcrypt_salt, _ = match.groups()
-    if bcrypt_salt or bcrypt_hash:
-        rounds = read.number(arguments[0 if bcrypt_salt else 1]) if len(arguments) > (0 if bcrypt_salt else 1) else None
-        return bcrypt_problem(rounds) if rounds is not None else []
+    arguments = read.pieces(match.end())
+    if bcrypt_salt:
+        return _check(bcrypt_problem, read.number(arguments[0])) if arguments else []
     if len(arguments) < 2:
         return []
+    password, second, *rest = arguments
+    if bcrypt_hash:
+        return _check(bcrypt_problem, read.number(second)) or read.salt(second)
     if scrypt:
-        return read.salt(arguments[1]) + _scrypt(read, arguments)
+        return read.salt(second) + _scrypt(read, rest, scrypt.endswith("Sync"))
     if crypto_js:
-        options = read.options(arguments[2]) if len(arguments) > 2 else {}
+        options = read.options(rest[0]) if rest else {}
         if options is None:
-            return read.salt(arguments[1])
+            return read.salt(second)
         if "iterations" not in options:
-            return read.salt(arguments[1]) + [("high", CRYPTO_JS_DEFAULT)]
-        iterations, hash_name = read.number(options["iterations"]), options.get("hasher", "").rpartition(".")[2]
-        return read.salt(arguments[1]) + (pbkdf2_problem(iterations, hash_name) if iterations is not None else [])
+            return read.salt(second) + [("high", CRYPTO_JS_DEFAULT)]
+        hash_name = options.get("hasher", "SHA256").rpartition(".")[2]
+        return read.salt(second) + _check(pbkdf2_problem, read.number(options["iterations"]), hash_name)
     if pbkdf2:
-        if len(arguments) == 4 and arguments[3].startswith("{"):  # @noble/hashes: hash, password, salt, { c }
-            iterations = read.number((read.options(arguments[3]) or {}).get("c", ""))
-            hash_name, salt = arguments[0], arguments[2]
-        else:
-            iterations = read.number(arguments[2]) if len(arguments) > 2 else None
-            hash_name, salt = read.follow(arguments[4]) if len(arguments) > 4 else "", arguments[1]
-        return read.salt(salt) + (pbkdf2_problem(iterations, hash_name) if iterations is not None else [])
-    options = read.options(arguments[1]) or {}
-    if not {"memoryCost", "timeCost"} & set(options):
-        return []
-    memory, passes = read.number(options.get("memoryCost", "65536")), read.number(options.get("timeCost", "3"))
-    return argon2_problem(memory, passes) if None not in (memory, passes) else []
+        if len(rest) == 2 and read.follow(rest[1]).startswith("{"):  # @noble/hashes: hash, password, salt, { c }
+            count = (read.options(rest[1]) or {}).get("c", "")
+            return read.salt(rest[0]) + _check(pbkdf2_problem, read.number(count), password)
+        hash_name = read.follow(rest[2]) if len(rest) > 2 else ""
+        return read.salt(second) + (_check(pbkdf2_problem, read.number(rest[0]), hash_name) if rest else [])
+    options = read.options(second) or {}
+    found = read.salt(options.get("salt", ""))
+    if {"memoryCost", "timeCost"} & set(options):
+        costs = options.get("memoryCost", "65536"), options.get("timeCost", "3")
+        found += _check(argon2_problem, *map(read.number, costs))
+    return found
 
 
 @rule("KS007")
@@ -180,11 +191,8 @@ def ks007_weak_kdf(name: str, language: str, text: str) -> Iterator[Finding]:
     found = [(match.start(), _problems(read, match)) for match in CALL.finditer(code)]
     for match in WEB_CRYPTO.finditer(code):
         options = read.options("{" + ", ".join(read.pieces(match.end())) + "}") or {}
-        iterations = read.number(options.get("iterations", ""))
-        problems = read.salt(options.get("salt", ""))
-        if iterations is not None:
-            problems += pbkdf2_problem(iterations, options.get("hash", ""))
-        found.append((match.start(), problems))
+        cost = _check(pbkdf2_problem, read.number(options.get("iterations", "")), options.get("hash", ""))
+        found.append((match.start(), read.salt(options.get("salt", "")) + cost))
     lines, starts = line_index(text)
     by_line = {}
     for offset, problems in found:

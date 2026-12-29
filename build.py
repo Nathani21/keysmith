@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import sys
+import tokenize
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -143,8 +145,8 @@ class BuildError(Exception):
 def split_module(name: str) -> tuple:
     """Return (plain imports, from-imports, body) of src/<name>.py.
 
-    The body is the module's source without its docstrings and its top-level
-    imports, comments and blank lines kept as written.
+    The body is the module's source without its docstrings, its top-level
+    imports and its top-level comments; the rest is kept as written.
     """
     path = SRC / f"{name}.py"
     text = path.read_text(encoding="utf-8")
@@ -189,6 +191,9 @@ def split_module(name: str) -> tuple:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and len(node.body) > 1 and ast.get_docstring(node):
             if node.body[0].lineno > node.lineno and node.body[1].lineno > node.body[0].end_lineno:
                 drop.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
+    for token in tokenize.generate_tokens(io.StringIO(text).readline):
+        if token.type == tokenize.COMMENT and token.start[1] == 0:  # so do comments outside functions
+            drop.add(token.start[0])
     lines = [line for number, line in enumerate(text.splitlines(), 1) if number not in drop]
     return plain, froms, "\n".join(lines).strip("\n")
 

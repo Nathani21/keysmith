@@ -31,20 +31,16 @@ from typing import Callable, Iterator, Optional, Sequence
 
 VERSION = "0.9.0"
 
-# Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
 
-# Bytes read to decide whether a file is binary.
 BINARY_SNIFF_BYTES = 8192
 
-# Dependency, build and cache folders: not the project's own code.
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__",
     ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
     "dist", "build", ".next", "vendor",
 })
 
-# File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
     **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
@@ -71,10 +67,8 @@ class ScanResult:
     skipped: list = field(default_factory=list)
 
 
-# Every @rule, in ID order. A rule takes (path, language, text) and yields Findings.
 RULES: list = []
 
-# Longest snippet shown in a report; longer lines are cut.
 MAX_SNIPPET = 120
 
 
@@ -100,10 +94,8 @@ def snippet_at(lines: list, line: int) -> str:
     return stripped
 
 
-# Language -> function returning why a file cannot be analysed, or "".
 SOURCE_CHECKS: dict = {}
 
-# Set at the end of each generated script; other languages are left to other scripts.
 SCRIPT_NAME = "keysmith"
 ACTIVE_LANGUAGES = frozenset(LANGUAGES.values())
 
@@ -160,11 +152,11 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except RecursionError:
+            except Exception as error:  # one odd file must never cost the user the whole report
                 rule_id = getattr(check, "rule_id", "a rule")
-                result.skipped.append(
-                    {"path": name, "reason": f"{rule_id}: code too deeply nested to analyse"}
-                )
+                deep = isinstance(error, RecursionError)
+                why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
+                result.skipped.append({"path": name, "reason": f"{rule_id}: {why}"})
     result.findings.sort(key=lambda f: (f.path, f.line, f.rule))
     return result
 
@@ -266,7 +258,6 @@ ECB_MESSAGE = "ECB mode leaks patterns, because equal blocks encrypt to equal bl
 BROKEN_MESSAGE = "{cipher} is broken; use AES-GCM or ChaCha20-Poly1305"
 OUTDATED_MESSAGE = "{cipher} is outdated (64-bit blocks leak data in volume); use AES-GCM or ChaCha20-Poly1305"
 
-# Name in pycryptodome, cryptography or pyDes -> name in the report.
 BROKEN = {"DES": "DES", "des": "DES", "ARC4": "RC4", "ARC2": "RC2", "RC2": "RC2", "XOR": "XOR"}
 OUTDATED = {"DES3": "3DES", "TripleDES": "3DES", "triple_des": "3DES", "Blowfish": "Blowfish",
             "CAST": "CAST5", "CAST5": "CAST5", "IDEA": "IDEA"}

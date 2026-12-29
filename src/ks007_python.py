@@ -38,18 +38,30 @@ RANDOM = re.compile(r"os\.urandom|secrets\.token_bytes|Crypto(?:dome)?\.Random\.
 
 
 def _constants(tree: ast.Module) -> dict:
-    """Name -> its only value in the file. A parameter counts with its default."""
-    values = {}
+    """KEY, self.key or Config.KEY -> its only value in the file. A parameter counts with its default."""
+    values, owners, known = {}, {}, set()
 
     def give(name, value):
         values[name] = None if name in values else value
 
+    def give_target(target, value):
+        known.add(id(target))
+        path, owner = ast.unparse(target), owners.get(id(target))
+        for name in [f"{prefix}.{path}" for prefix in (owner, "self", "cls")] if owner else [path]:
+            give(name, value)
+
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+        if isinstance(node, ast.ClassDef):  # names in a class body belong to the class
+            for statement in node.body:
+                if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                    for target in getattr(statement, "targets", None) or [statement.target]:
+                        owners[id(target)] = node.name
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             for target in getattr(node, "targets", None) or [node.target]:
-                give(getattr(target, "id", None) or getattr(target, "attr", None), node.value)
-        elif isinstance(node, (ast.AugAssign, ast.For, ast.NamedExpr)):
-            give(getattr(node.target, "id", None) or getattr(node.target, "attr", None), None)
+                if isinstance(target, (ast.Name, ast.Attribute)):
+                    give_target(target, node.value)
+        elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store) and id(node) not in known:
+            give_target(node, None)  # a loop, "a, b = ...", "a += 1", "with ... as a"
         elif isinstance(node, ast.arguments):
             names = [arg.arg for arg in [*node.posonlyargs, *node.args]]
             defaults = [None] * (len(names) - len(node.defaults)) + node.defaults
@@ -63,7 +75,7 @@ def _follow(node: ast.AST, constants: dict) -> ast.AST:
     for _ in range(5):
         if not isinstance(node, (ast.Name, ast.Attribute)):
             return node
-        node = constants.get(getattr(node, "id", None) or getattr(node, "attr", None))
+        node = constants.get(ast.unparse(node))
     return None
 
 
@@ -73,7 +85,7 @@ def _number(node: ast.AST, constants: dict, depth: int = 0) -> int:
         return node
     node = _follow(node, constants)
     if isinstance(node, ast.Constant):
-        return node.value if type(node.value) is int else None
+        return node.value if type(node.value) is int and node.value < 2**63 else None
     if isinstance(node, ast.BinOp) and depth < 5:
         left, right = _number(node.left, constants, depth + 1), _number(node.right, constants, depth + 1)
         if left is None or right is None or not (0 <= left < 2**40 and 0 <= right < 2**40):
@@ -109,7 +121,7 @@ def _salt_problem(node: ast.AST, constants: dict, names: dict) -> list:
             size = _number(node.args[0], constants) if node.args else None
             return [("low", SHORT_SALT.format(size))] if size is not None and size < 16 else []
         called = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
-        if called == "encode":
+        if called == "encode" and isinstance(node.func, ast.Attribute):
             node = _follow(node.func.value, constants)
         elif called in ("fromhex", "unhexlify", "b64decode", "bytes") and node.args:
             node = _follow(node.args[0], constants)
@@ -121,9 +133,11 @@ def _salt_problem(node: ast.AST, constants: dict, names: dict) -> list:
 def _werkzeug_problem(method: str) -> list:
     """pbkdf2:sha256:1000 or scrypt:16384:8:1"""
     parts = method.split(":")
-    if parts[0] == "pbkdf2" and len(parts) == 3 and parts[2].isdigit():
+    if not all(re.fullmatch(r"[0-9]{1,12}", part) for part in parts[2 if parts[0] == "pbkdf2" else 1 :]):
+        return []
+    if parts[0] == "pbkdf2" and len(parts) == 3:
         return pbkdf2_problem(int(parts[2]), parts[1])
-    if parts[0] == "scrypt" and len(parts) == 4 and all(part.isdigit() for part in parts[1:]):
+    if parts[0] == "scrypt" and len(parts) == 4:
         return scrypt_problem(*map(int, parts[1:]))
     return []
 

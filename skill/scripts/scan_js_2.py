@@ -30,20 +30,16 @@ from typing import Callable, Iterator, Optional, Sequence
 
 VERSION = "0.9.0"
 
-# Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
 
-# Bytes read to decide whether a file is binary.
 BINARY_SNIFF_BYTES = 8192
 
-# Dependency, build and cache folders: not the project's own code.
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__",
     ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
     "dist", "build", ".next", "vendor",
 })
 
-# File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
     **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
@@ -70,10 +66,8 @@ class ScanResult:
     skipped: list = field(default_factory=list)
 
 
-# Every @rule, in ID order. A rule takes (path, language, text) and yields Findings.
 RULES: list = []
 
-# Longest snippet shown in a report; longer lines are cut.
 MAX_SNIPPET = 120
 
 
@@ -99,10 +93,8 @@ def snippet_at(lines: list, line: int) -> str:
     return stripped
 
 
-# Language -> function returning why a file cannot be analysed, or "".
 SOURCE_CHECKS: dict = {}
 
-# Set at the end of each generated script; other languages are left to other scripts.
 SCRIPT_NAME = "keysmith"
 ACTIVE_LANGUAGES = frozenset(LANGUAGES.values())
 
@@ -159,11 +151,11 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except RecursionError:
+            except Exception as error:  # one odd file must never cost the user the whole report
                 rule_id = getattr(check, "rule_id", "a rule")
-                result.skipped.append(
-                    {"path": name, "reason": f"{rule_id}: code too deeply nested to analyse"}
-                )
+                deep = isinstance(error, RecursionError)
+                why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
+                result.skipped.append({"path": name, "reason": f"{rule_id}: {why}"})
     result.findings.sort(key=lambda f: (f.path, f.line, f.rule))
     return result
 
@@ -223,7 +215,6 @@ def name_parts(identifier: str) -> list:
 
 PASSWORD_WORDS = frozenset({"password", "passwd", "passphrase", "pwd", "pw", "pass"})
 
-# Next to a password word, these mean something else: a reset token, a label.
 NOT_A_PASSWORD = frozenset(
     {"token", "reset", "url", "link", "hint", "policy", "length", "len", "min", "max",
      "label", "field", "regex", "pattern", "prompt", "file", "path", "hash", "hashed"}
@@ -237,7 +228,6 @@ def is_password_name(identifier: str) -> bool:
 
 # ---- src/js_helpers.py ----
 
-# Longest argument list read after a JS hash call, in characters.
 MAX_JS_ARGS = 2000
 
 
@@ -272,7 +262,6 @@ def line_of(starts: list, offset: int) -> int:
 JS_TEMPLATE = re.compile(r"\\.|`|\$\{", re.S)
 JS_SKIP = re.compile(r"//[^\n\r]*|/\*.*?(?:\*/|\Z)|'(?:\\.|[^'\\\n\r])*'?|\"(?:\\.|[^\"\\\n\r])*\"?|`|[{}]"
     r"|/(?:\\.|\[(?:\\.|[^\]\\\n\r]){0,200}\]|[^/\\\[\n\r]){1,200}/", re.S)
-# What comes before a regex literal; after a name, number or closing bracket, "/" divides.
 JS_BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?;+*%~^-]|=>|\b(?:return|typeof|case))\s*\Z")
 
 
@@ -322,7 +311,6 @@ SECRET_WORDS = frozenset(
      "csrf", "xsrf", "apikey", "sessionid", "sessid", "credential"}
 )
 
-# Words that are only secret together: api + key, reset + code, session + id.
 SECRET_PAIRS = {
     "key": {"api", "private", "encryption", "signing", "session", "aes", "hmac", "access", "auth",
             "master", "license", "crypto", "cipher"},
@@ -331,8 +319,6 @@ SECRET_PAIRS = {
     "id": {"session"},
 }
 
-# A name with one of these is about a secret, not the secret itself (token_count,
-# otp_delay), or a language-model token (next_token, mask_token).
 NOT_SECRET = frozenset(
     {"count", "len", "length", "limit", "max", "min", "index", "idx", "size", "type", "name",
      "expiry", "expires", "ttl", "timeout", "delay", "jitter", "interval", "retry", "sleep", "wait",
@@ -340,8 +326,6 @@ NOT_SECRET = frozenset(
      "masked", "pad", "vocab", "special", "embedding", "logits"}
 )
 
-# A function counts as making a secret only with one of these: generate_token does,
-# render_token and TokenList do not.
 MAKER_WORDS = frozenset(
     {"generate", "generator", "gen", "create", "make", "new", "get", "random", "build", "issue", "mint", "rand"}
 )
@@ -373,13 +357,11 @@ def in_secret_context(targets: list, function: str) -> bool:
 
 KS002_MESSAGE = "{call} is predictable, so an attacker can guess this value; use crypto.randomBytes or crypto.randomInt"
 
-# Characters of one statement read for names.
 MAX_JS_STATEMENT = 500
 
 JS_RANDOM = re.compile(r"(?<![\w$])(?:Math\.random|(?<!\.)_\.(?:random|sampleSize|sample|shuffle))(?=\s*\()")
 JS_EVENT = re.compile(rf"({JS_RANDOM.pattern})|[(){{}}\[\];]|\r\n?|\n")
 JS_GROUP = re.compile(r"\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}")
-# Assignment targets and object keys: the last one names the value.
 JS_TARGET = re.compile(
     r"([\w$]+)\s*(?::[^=;,(){}?]+)?(?:[+]|\|\||\?\?)?=(?![=>])|(?:^|[{,(])\s*['\"]?([\w$]+)['\"]?\s*:(?!:)"
 )
@@ -388,7 +370,6 @@ JS_FUNCTION = re.compile(
     r"|([\w$]+)['\"]?\s*(?::[^=(]*)?[=:]\s*(?:async\b\s*)?(?:function\b[^(]*|[^=;(]*=>)\s*$"
     r"|^\s*(?:(?:static|async|public|private|protected|export|default|override|get)\s+)*[*#]?([\w$]+)\s*(?::[^=]*)?$"
 )
-# setTimeout(retry, Math.random() * 500), Math.random() < 0.1: not stored.
 JS_TIMER = re.compile(r"\b(?:setTimeout|setInterval|sleep|delay|wait)\s*\([^()]*$")
 JS_COMPARED = re.compile(r"(?:\s*\(\s*\))?\s*[<>]")
 JS_KEYWORDS = frozenset({"if", "for", "while", "switch", "catch", "else", "do", "try", "finally", "return", "with"})

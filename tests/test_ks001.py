@@ -215,6 +215,24 @@ def test_a_rule_hitting_the_recursion_limit_is_reported_not_fatal(tmp_path, monk
     assert result.skipped == [{"path": "a.py", "reason": "KS999: code too deeply nested to analyse"}]
 
 
+def test_a_failing_rule_never_stops_the_scan(tmp_path):
+    def broken_rule(name, language, text):
+        yield scan.Finding("KS999", "low", name, 1, "found before the failure", "")
+        raise AttributeError("a bug in the rule")
+
+    def good_rule(name, language, text):
+        yield scan.Finding("KS998", "low", name, 1, "found", "")
+
+    broken_rule.rule_id = "KS999"
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("x = 1\n", encoding="utf-8")
+    result = scan.scan_path(tmp_path, rules=[broken_rule, good_rule])
+    assert [(f.path, f.rule) for f in result.findings if f.rule == "KS998"] == [("a.py", "KS998"), ("b.py", "KS998")]
+    assert result.skipped == [
+        {"path": name, "reason": "KS999: check failed (AttributeError)"} for name in ("a.py", "b.py")
+    ]
+
+
 @pytest.mark.parametrize(
     "source, expected",
     [
