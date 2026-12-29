@@ -37,6 +37,8 @@ def found(script, filename, source, tmp_path):
         ("import jwt\np = {'sub': u}\njwt.encode(p, k)", 3, "medium"),
         ("import jwt\np = {'sub': u}\nprint(p['sub']); jwt.encode(p, k)", 3, "medium"),
         ("import jwt\njwt.encode({'exp': e}, None, algorithm=None)", 2, "high"),
+        ("import jwt\njwt.encode({'exp': e}, '', algorithm=None)", 2, "high"),
+        ("import jwt\njwt.encode({'exp': e}, k, algorithm='None')", 2, "high"),
         ("import jwt\njwt.encode({'exp': e}, '', algorithm='none')", 2, "high"),
         ("from jose import jwt\njwt.get_unverified_claims(t)", 2, "high"),
         ("from jose import jwt\njwt.decode(t, k)", 2, "medium"),
@@ -70,6 +72,7 @@ def test_python_mistakes_are_flagged(tmp_path, source, line, severity):
         "import jwt\nclass A:\n  p = {'sub': 1}\n  def f(self):\n    self.p['exp'] = e\n    jwt.encode(self.p, k)",
         "import jwt\njwt.encode({**c}, k)",
         "import jwt\njwt.encode(payload, k)",
+        "import jwt\njwt.encode({'exp': e}, k, algorithm=None)",
         "import jwt\ndef f(data):\n  d = data.copy()\n  d.update({'exp': e})\n  return jwt.encode(d, K)",
         "from jose import jwt\njwt.decode(t, k, algorithms=ALGORITHMS.HS256)",
         "import jwt\njwt.decode(t, k, algorithms=[jwk['alg']])",
@@ -133,6 +136,8 @@ def test_python_look_alikes_are_not_flagged(tmp_path, source):
         ("import jwt from 'jsonwebtoken'\nclass A { verifyToken(t: string): any {\n return jwt.decode(t) } }", 3, "medium"),
         ("import jwt from 'jsonwebtoken'\nconst BAD = 'none'\njwt.verify(t, k, { algorithms: ['HS256', BAD] })", 3, "high"),
         ("import jwt from 'jsonwebtoken'\nconst OTHER = 'RS256'\njwt.verify(t, k, { algorithms: ['HS256', OTHER] })", 3, "medium"),
+        ("import jwt from 'jsonwebtoken';\nconst check = jwt.verify.bind(jwt);\njwt.decode(t)", 3, "medium"),
+        ("import jwt from 'jsonwebtoken';\njwt.decode.call(null, t)", 2, "medium"),
     ],
 )
 def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -177,6 +182,8 @@ def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
         "import jwt from 'jsonwebtoken'\nconst { sign, verify } = jwt\njwt.decode(t); verify(t, k)",
         "import jwt from 'jsonwebtoken'\nimport { verifyToken } from './auth'\nif (verifyToken(t)) { jwt.decode(t) }",
         "import jwt from 'jsonwebtoken'\nconst { alg } = decoded.header\njwt.verify(t, k, { algorithms: ['HS256', jwk.alg] })",
+        "import jwt from 'jsonwebtoken';\njwt.verify.call(null, t, k); jwt.decode(t)",
+        "import jwt from 'jsonwebtoken';\njwt.verify.apply(null, [t, k]); jwt.decode(t)",
     ],
 )
 def test_js_look_alikes_are_not_flagged(tmp_path, source):

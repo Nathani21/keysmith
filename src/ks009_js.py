@@ -98,7 +98,7 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
     calls = [
         (match, match.group(1) or functions[match.group(2)])
         for match in re.finditer(
-            rf"(?<![\w$.])(?:(?:{called})\s*\.\s*([\w$]+)|({alone}))\s*(?:<[^<>()]{{0,80}}>\s*)?[(.]", code
+            rf"(?<![\w$.])(?:(?:{called})\s*\.\s*([\w$]+)|({alone}))\s*(?:<[^<>()]{{0,80}}>\s*)?(?:(?:\.\s*(?:call|apply)\s*)?\(|\.)", code
         )
     ]
     own = {match.group(1) or match.group(2) for match in DECLARED.finditer(code)}

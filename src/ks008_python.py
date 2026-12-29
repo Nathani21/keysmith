@@ -51,13 +51,17 @@ def _keyword_problem(call: ast.Call, called: str, keyword: str, value: ast.AST, 
             return NO_HOST
     if constant is True and keyword in OFF_WHEN_TRUE:
         return KEEP_ON
+    if keyword not in ("cert_reqs", "ssl_cert_reqs"):
+        return ""
     # a server that asks visitors for no certificate is normal; uvicorn's helper passes on its own setting
     settings = {item.arg: item.value for item in call.keywords}
+    side = follow(settings.get("server_side"), constants)
+    helper = "create_ssl_context" in (last, getattr(call.func, "id", "")) and "certfile" in settings
     server = called.startswith(("uvicorn.", "hypercorn.")) or (
-        getattr(follow(settings.get("server_side"), constants), "value", None) is True
-        or "create_ssl_context" in (last, getattr(call.func, "id", "")) and getattr(settings.get("cert_reqs"), "attr", "") == "ssl_cert_reqs"
+        isinstance(side, ast.Constant) and bool(side.value)
+        or helper and getattr(settings.get("cert_reqs"), "attr", "") == "ssl_cert_reqs"
     )
-    if keyword in ("cert_reqs", "ssl_cert_reqs") and not server:
+    if not server:
         # redis: ssl_cert_reqs=None turns the check off; urllib3: cert_reqs=None means the default
         if str(constant).upper() == "CERT_NONE" or _is_cert_none(value) or (
             keyword == "ssl_cert_reqs" and str(constant).lower() == "none"

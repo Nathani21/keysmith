@@ -116,8 +116,12 @@ def _encode_problem(call: ast.Call, changed: set, constants: dict) -> tuple:
     """(severity, message) for making a token, or None."""
     algorithm = _argument(call, 2, "algorithm")
     known = follow(algorithm, constants)
-    if isinstance(known, ast.Constant) and str(known.value).lower() == "none":
-        return "high", UNSIGNED
+    if isinstance(known, ast.Constant):
+        key = follow(_argument(call, 1, "key"), constants)
+        # PyJWT 2.7 and 2.15: algorithm=None without a key makes an unsigned token; 2.10.1 uses HS256
+        no_key = isinstance(key, ast.Constant) and not key.value
+        if str(known.value).lower() == "none" and (known.value is not None or no_key):
+            return "high", UNSIGNED
     payload = _argument(call, 0, "payload") or _argument(call, 0, "claims")
     if _last_name(payload) in changed:
         return None
