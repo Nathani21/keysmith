@@ -10,6 +10,7 @@ from kdf_costs import (
 )
 from python_imports import full_name, imported_names
 from python_tree import parse_python
+from python_values import constants_in, follow
 from skipped_paths import TEST_FILE
 
 # function | algorithm | settings, each "name position keyword value-when-left-out" ("-" where there is none)
@@ -37,58 +38,11 @@ WERKZEUG = re.compile(r"werkzeug\.security\.generate_password_hash")
 RANDOM = re.compile(r"os\.urandom|secrets\.token_bytes|Crypto(?:dome)?\.Random\.get_random_bytes")
 
 
-def _constants(tree: ast.Module) -> dict:
-    """KEY or Config.KEY -> its only value in the file. A parameter counts with its default.
-
-    It also holds id(node) -> "Config.KEY" for each self.KEY and cls.KEY inside class Config.
-    """
-    values, owners, known = {}, {}, set()
-
-    def give(name, value):
-        values[name] = None if name in values else value
-
-    def give_target(target, value):
-        known.add(id(target))
-        path, owner = ast.unparse(target), owners.get(id(target))
-        give(f"{owner}.{path}" if owner else values.get(id(target)) or path, value)
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):  # names in a class body belong to the class
-            for inner in ast.walk(node):
-                if isinstance(inner, ast.Attribute) and getattr(inner.value, "id", "") in ("self", "cls"):
-                    values[id(inner)] = f"{node.name}.{inner.attr}"
-            for statement in node.body:
-                if isinstance(statement, (ast.Assign, ast.AnnAssign)):
-                    for target in getattr(statement, "targets", None) or [statement.target]:
-                        owners[id(target)] = node.name
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            for target in getattr(node, "targets", None) or [node.target]:
-                if isinstance(target, (ast.Name, ast.Attribute)):
-                    give_target(target, node.value)
-        elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store) and id(node) not in known:
-            give_target(node, None)  # a loop, "a, b = ...", "a += 1", "with ... as a"
-        elif isinstance(node, ast.arguments):
-            names = [arg.arg for arg in [*node.posonlyargs, *node.args]]
-            defaults = [None] * (len(names) - len(node.defaults)) + node.defaults
-            for name, default in zip(names + [arg.arg for arg in node.kwonlyargs], defaults + node.kw_defaults):
-                give(name, default)
-    return values
-
-
-def _follow(node: ast.AST, constants: dict) -> ast.AST:
-    """The value behind a name or attribute; None if it is not known."""
-    for _ in range(5):
-        if not isinstance(node, (ast.Name, ast.Attribute)):
-            return node
-        node = constants.get(constants.get(id(node)) or ast.unparse(node))
-    return None
-
-
 def _number(node: ast.AST, constants: dict, depth: int = 0) -> int:
     """600_000, 2**14, 1 << 14, 100 * 1000 or a name for one; None if it is not known."""
     if isinstance(node, int):  # a library's own default
         return node
-    node = _follow(node, constants)
+    node = follow(node, constants)
     if isinstance(node, ast.Constant):
         return node.value if type(node.value) is int and node.value < 2**63 else None
     if isinstance(node, ast.BinOp) and depth < 5:
@@ -114,22 +68,22 @@ def _hash_name(node: ast.AST, constants: dict) -> str:
         name = getattr(node, "id", None) or node.attr
         if name.lower().startswith(("sha", "md5")):
             return name
-        node = _follow(node, constants)
+        node = follow(node, constants)
         return _hash_name(node, {}) if isinstance(node, (ast.Constant, ast.Call)) else ""
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
 
 
 def _salt_problem(node: ast.AST, constants: dict, names: dict) -> list:
-    node = _follow(node, constants)
+    node = follow(node, constants)
     if isinstance(node, ast.Call):
         if RANDOM.fullmatch(full_name(node.func, names)):
             size = _number(node.args[0], constants) if node.args else None
             return [("low", SHORT_SALT.format(size))] if size is not None and size < 16 else []
         called = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
         if called == "encode" and isinstance(node.func, ast.Attribute):
-            node = _follow(node.func.value, constants)
+            node = follow(node.func.value, constants)
         elif called in ("fromhex", "unhexlify", "b64decode", "bytes") and node.args:
-            node = _follow(node.args[0], constants)
+            node = follow(node.args[0], constants)
     if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
         return [("medium", FIXED_SALT)]
     return []
@@ -158,7 +112,7 @@ def _problems(call: ast.Call, names: dict, constants: dict) -> list:
 
     called = full_name(call.func, names)
     if WERKZEUG.fullmatch(called):
-        method = _follow(setting(1, "method"), constants)
+        method = follow(setting(1, "method"), constants)
         return _werkzeug_problem(method.value) if isinstance(getattr(method, "value", None), str) else []
     for function, algorithm, settings in FUNCTIONS:
         if not function.fullmatch(called):
@@ -194,7 +148,7 @@ def ks007_weak_kdf(name: str, language: str, text: str) -> Iterator[Finding]:
     if not re.search(r"pbkdf2|scrypt|bcrypt|argon2|generate_password_hash", text, re.I):
         return
     tree = parse_python(text)
-    names, constants = imported_names(tree), _constants(tree)
+    names, constants = imported_names(tree), constants_in(tree)
     lines, _ = line_index(text)
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
     for call in sorted(calls, key=lambda node: (node.lineno, node.col_offset)):
