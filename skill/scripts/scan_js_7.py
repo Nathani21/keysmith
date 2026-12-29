@@ -269,17 +269,22 @@ KEEP_ON = (
 )
 OLD_TLS = "SSL 3, TLS 1.0 and TLS 1.1 are broken or withdrawn; use TLSv1.2 or later"
 
+ACCEPTS = r"(?:undefined|null|true|void 0)"
+EMPTY_BODY = rf"\{{\s*(?:return\b(?:\s*{ACCEPTS})?\s*(?:;\s*)?)?\}}"
+RETURN_TYPE = r"\s*(?::[^=;{}()]{0,60})?"
+AFTER_KEY = r"['\"]?\s*(?:\]\s*)?"
 CHECK_OFF = re.compile(
-    r"(?:(?<![\w$.])(?:rejectUnauthorized|strictSSL)['\"]?\s{0,9}:"  # not "ok ? options.strictSSL : false"
-    r"|(?<![\w$])(?:rejectUnauthorized|strictSSL)['\"]?\s{0,9}\]?\s{0,9}=(?!=))\s{0,9}(?:false|!1|0)\b"
-    r"|\bNODE_TLS_REJECT_UNAUTHORIZED['\"]?\s{0,9}\]?\s{0,9}[:=](?!=)\s{0,9}['\"]?0\b"
-    r"|\bcheckServerIdentity\s{0,9}(?::|=(?![=>]))\s{0,9}(?:async\s{1,9})?(?:\([^()]{0,200}\)|[\w$]{1,60})\s{0,9}=>"
-    r"\s{0,9}(?:undefined|null|true|void 0|\{\s{0,99}(?:return(?:\s{1,9}(?:undefined|null|true))?\s{0,9};?\s{0,99})?\})"
-    r"|\bcheckServerIdentity\s{0,9}(?::\s{0,9}function\s{0,9})?\([^()]{0,200}\)\s{0,9}"
-    r"\{\s{0,99}(?:return(?:\s{1,9}(?:undefined|null|true))?\s{0,9};?\s{0,99})?\}"
+    # not "ok ? options.strictSSL : false"; and Node keeps checking for 0, so only false counts
+    rf"(?:(?<![\w$.])(?:rejectUnauthorized|strictSSL)['\"]?\s*:|(?<![\w$])(?:rejectUnauthorized|strictSSL){AFTER_KEY}=(?!=))"
+    r"\s*(?:false|!1)\b"
+    rf"|\bNODE_TLS_REJECT_UNAUTHORIZED{AFTER_KEY}[:=](?!=)\s*['\"]?0\b"
+    rf"|\bcheckServerIdentity{AFTER_KEY}[:=]\s*(?:async\s+)?(?:\([^()]{{0,200}}\){RETURN_TYPE}|[\w$]{{1,60}}\s*)=>"
+    rf"\s*(?:{ACCEPTS}|{EMPTY_BODY})"
+    rf"|\bcheckServerIdentity{AFTER_KEY}(?:[:=]\s*(?:async\s+)?function\s*(?:[\w$]{{1,60}}\s*)?)?"
+    rf"\([^()]{{0,200}}\){RETURN_TYPE}{EMPTY_BODY}"
 )
 VERSION_SET = re.compile(
-    r"\b(?:minVersion|maxVersion|DEFAULT_MIN_VERSION|secureProtocol)['\"]?\s{0,9}[:=](?!=)\s{0,9}(?=['\"])"
+    rf"\b(?:minVersion|maxVersion|DEFAULT_MIN_VERSION|secureProtocol){AFTER_KEY}[:=](?!=)\s*(?=['\"])"
 )
 OLD_VERSION = re.compile(
     r"['\"`](?:TLSv1(?:\.1|(?:_1)?(?:_client|_server)?_method)?|SSLv[23](?:_client|_server)?_method)['\"`]"
@@ -300,12 +305,11 @@ def ks008_tls_off(name: str, language: str, text: str) -> Iterator[Finding]:
         if OLD_VERSION.match(text, match.end()):
             found.append((match.start(), "medium", OLD_TLS))
     lines, starts = line_index(text)
-    seen = set()
-    for offset, severity, message in sorted(found):
-        line = bisect.bisect_right(starts, offset)
-        if line not in seen:
-            seen.add(line)
-            yield Finding("KS008", severity, name, line, message, snippet_at(lines, line))
+    by_line = {}
+    for offset, severity, message in sorted(found, key=lambda problem: problem[1]):  # high before medium
+        by_line.setdefault(bisect.bisect_right(starts, offset), (severity, message))
+    for line, (severity, message) in sorted(by_line.items()):
+        yield Finding("KS008", severity, name, line, message, snippet_at(lines, line))
 
 
 # ---- set by build.py ----

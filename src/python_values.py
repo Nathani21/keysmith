@@ -41,10 +41,10 @@ def constants_in(tree: ast.Module) -> dict:
     return values
 
 
-def follow(node: ast.AST, constants: dict) -> ast.AST:
-    """The value behind a name or attribute; None if it is not known."""
+def follow(node: ast.AST, constants: dict, stop_at: str = "") -> ast.AST:
+    """The value behind a name or attribute; None if it is not known. stop_at is a last name to keep as it is."""
     for _ in range(5):
-        if not isinstance(node, (ast.Name, ast.Attribute)):
+        if not isinstance(node, (ast.Name, ast.Attribute)) or stop_at in (getattr(node, "id", 0), getattr(node, "attr", 0)):
             return node
         node = constants.get(constants.get(id(node)) or ast.unparse(node))
     return None

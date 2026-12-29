@@ -16,17 +16,20 @@ NO_HOST = "the certificate is not checked against the server's name, so one for 
 NO_CONTEXT = NO_CHECK + "this function checks only when it gets context=ssl.create_default_context()"
 OLD_TLS = "SSL 3, TLS 1.0 and TLS 1.1 are broken or withdrawn; use TLS 1.2 or later"
 
+RANK = ("high", "medium", "low", "")
 HTTP_CALL = re.compile(r"get|post|put|patch|delete|head|options|request|send|stream|ws_connect|(?:Async)?Client|Session")
 HTTP_LIBRARY = re.compile(r"(?:requests|httpx|boto3|botocore|urllib3|hvac)\..+")
 # setting=False turns the check off, whatever library it belongs to
 OFF_WHEN_FALSE = frozenset("verify_ssl ssl_verify verify_certs validate_certs ssl_verify_cert verify_ssl_certs".split())
 OFF_WHEN_TRUE = frozenset("tlsAllowInvalidCertificates tlsAllowInvalidHostnames tlsInsecure".split())
-# These check nothing unless they are given a context.
-MAIL_AND_FTP = re.compile(r"smtplib\.SMTP_SSL|imaplib\.IMAP4_SSL|poplib\.POP3_SSL|ftplib\.FTP_TLS")
+# These check nothing unless they are given a context. The number is its position before Python 3.12.
+MAIL_AND_FTP = {"smtplib.SMTP_SSL": 7, "imaplib.IMAP4_SSL": 4, "poplib.POP3_SSL": 5, "ftplib.FTP_TLS": 6}
 MAIL_LIBRARY = re.compile(r"(?:smtplib|imaplib|poplib)\b")
 UNVERIFIED = re.compile(r"ssl\._create_(?:unverified|stdlib)_context")
 OLD_VERSION = re.compile(r"ssl\.(?:PROTOCOL_|TLSVersion\.)(?:SSLv[23]|TLSv1|TLSv1_1)")
-THIS_COMPUTER = re.compile(r"(?:https?://)?(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?:[:/]|\Z)")
+THIS_COMPUTER = re.compile(
+    r"(?:https?://)?(?:[^/@]*@)?(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?::\d+)?(?:[/?#]|\Z)", re.I
+)
 
 
 def _is_cert_none(node: ast.AST) -> bool:
@@ -48,7 +51,9 @@ def _keyword_problem(call: ast.Call, called: str, keyword: str, value: ast.AST) 
             return NO_HOST
     if constant is True and keyword in OFF_WHEN_TRUE:
         return KEEP_ON
-    if keyword in ("cert_reqs", "ssl_cert_reqs"):
+    # a server with its own certfile that asks visitors for no certificate is normal
+    server = called.startswith(("uvicorn.", "hypercorn.")) or any(k.arg == "certfile" for k in call.keywords)
+    if keyword in ("cert_reqs", "ssl_cert_reqs") and not server:
         # redis: ssl_cert_reqs=None turns the check off; urllib3: cert_reqs=None means the default
         if str(constant).upper() == "CERT_NONE" or _is_cert_none(value) or (
             keyword == "ssl_cert_reqs" and str(constant).lower() == "none"
@@ -57,24 +62,48 @@ def _keyword_problem(call: ast.Call, called: str, keyword: str, value: ast.AST) 
     return ""
 
 
-def _call_problem(call: ast.Call, names: dict, constants: dict) -> tuple:
+def _is_local(call: ast.Call, options: dict, constants: dict) -> bool:
+    """Is the address given to this call this computer?"""
+    position = 1 if getattr(call.func, "attr", "") in ("request", "stream") else 0  # after the HTTP method
+    given = options.get("url") or options.get("base_url") or options.get("host") or call.args[position : position + 1]
+    address = follow(given[0] if isinstance(given, list) and given else given or None, constants)
+    return isinstance(address, ast.Constant) and bool(THIS_COMPUTER.match(str(address.value)))
+
+
+def _is_unsafe_mail(call: ast.Call, called: str, options: dict, names: dict, constants: dict) -> bool:
+    """A mail or FTP connection from the standard library without a context."""
+    if any(isinstance(arg, ast.Starred) for arg in call.args):
+        return False
+    context = options.get("context") or options.get("ssl_context")
+    if called in MAIL_AND_FTP:
+        context = context or (call.args[MAIL_AND_FTP[called] :] or [None])[0]
+    elif getattr(call.func, "attr", "") in ("starttls", "stls") and not call.args:
+        made = follow(call.func.value, constants)
+        library = [full_name(made.func, names)] if isinstance(made, ast.Call) else names.values()
+        if not any(MAIL_LIBRARY.match(path) for path in library):
+            return False
+    else:
+        return False
+    if context is None:
+        return True
+    context = follow(context, constants)
+    return isinstance(context, ast.Constant) and context.value is None
+
+
+def _call_problem(call: ast.Call, names: dict, constants: dict, awaited: bool) -> tuple:
     """(severity, message) for one call, or None."""
     called = full_name(call.func, names)
     options = {keyword.arg: keyword.value for keyword in call.keywords}
     for keyword, value in options.items():
-        known = value if _is_cert_none(value) else follow(value, constants)
+        known = follow(value, constants, "CERT_NONE")
         problem = keyword and _keyword_problem(call, called, keyword, known)
         if problem:
-            target = call.args[0] if call.args else None
-            local = isinstance(target, ast.Constant) and THIS_COMPUTER.match(str(target.value))
-            return "low" if local else "high", problem
+            return "low" if _is_local(call, options, constants) else "high", problem
     if None in options:  # **options: the context could be in there
         return None
-    upgrades = getattr(call.func, "attr", "") in ("starttls", "stls") and not call.args
-    if MAIL_AND_FTP.fullmatch(called) or upgrades and any(MAIL_LIBRARY.match(path) for path in names.values()):
-        context = options.get("context", options.get("ssl_context"))
-        if context is None or isinstance(context, ast.Constant) and context.value is None:
-            return "medium", NO_CONTEXT
+    # the standard library has nothing to await: that is another library, such as aiosmtplib
+    if not awaited and _is_unsafe_mail(call, called, options, names, constants):
+        return "low" if _is_local(call, options, constants) else "medium", NO_CONTEXT
     given = [full_name(arg, names) for arg in [*call.args, *options.values()]]
     if "OpenSSL.SSL.VERIFY_NONE" in given:
         return "high", KEEP_ON
@@ -85,6 +114,12 @@ def _call_problem(call: ast.Call, names: dict, constants: dict) -> tuple:
 
 def _assignment_problem(target: ast.AST, value: ast.AST, names: dict, constants: dict) -> tuple:
     """(severity, message) for session.verify = False and the like, or None."""
+    context = follow(getattr(target, "value", None), constants)
+    if isinstance(context, ast.Call) and any(
+        getattr(arg, "attr", "") in ("PROTOCOL_TLS_SERVER", "CLIENT_AUTH")
+        for arg in [*context.args, *(keyword.value for keyword in context.keywords)]
+    ):
+        return None  # a server that asks visitors for no certificate is normal
     known = follow(value, constants)
     off = isinstance(known, ast.Constant) and known.value is False
     setting = getattr(target, "attr", "")
@@ -92,7 +127,7 @@ def _assignment_problem(target: ast.AST, value: ast.AST, names: dict, constants:
         return "high", KEEP_ON
     if setting == "check_hostname" and off:
         return "high", NO_HOST
-    if setting == "verify_mode" and _is_cert_none(value):
+    if setting == "verify_mode" and _is_cert_none(follow(value, constants, "CERT_NONE")):
         return "high", KEEP_ON
     if setting == "minimum_version" and OLD_VERSION.fullmatch(full_name(value, names)):
         return "medium", OLD_TLS
@@ -110,22 +145,29 @@ def ks008_tls_off(name: str, language: str, text: str) -> Iterator[Finding]:
         return
     tree = parse_python(text)
     names, constants = imported_names(tree), constants_in(tree)
-    found, unchecked = {}, set()  # line -> (severity, message, context whose host name is not checked)
+    found, unchecked = {}, set()  # line -> (severity, message, (block, context))
+    blocks, awaited = {}, set()  # id of a statement -> the list of statements it is in; ids of awaited calls
     for node in ast.walk(tree):
+        for field in ("body", "orelse", "finalbody"):
+            statements = getattr(node, field, None)
+            if isinstance(statements, list):
+                blocks.update((id(statement), (id(node), field)) for statement in statements)
+        if isinstance(node, ast.Await):
+            awaited.add(id(node.value))
         problem, owner = None, ""
         if isinstance(node, ast.Call):
-            problem = _call_problem(node, names, constants)
+            problem = _call_problem(node, names, constants, id(node) in awaited)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value:
             for target in getattr(node, "targets", None) or [node.target]:
                 problem = problem or _assignment_problem(target, node.value, names, constants)
                 if problem and isinstance(target, ast.Attribute):
-                    owner = ast.unparse(target.value)
+                    owner = blocks.get(id(node)), ast.unparse(target.value)
                     if target.attr == "verify_mode":
                         unchecked.add(owner)
         elif isinstance(node, (ast.Attribute, ast.Name)) and isinstance(node.ctx, ast.Load):
             if UNVERIFIED.fullmatch(full_name(node, names)):
                 problem = "high", KEEP_ON
-        if problem and node.lineno not in found:
+        if problem and RANK.index(problem[0]) < RANK.index(found.get(node.lineno, ("",))[0]):
             found[node.lineno] = (*problem, owner)
     lines, _ = line_index(text)
     for line, (severity, message, owner) in sorted(found.items()):
