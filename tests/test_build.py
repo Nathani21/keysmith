@@ -69,6 +69,8 @@ def test_script_parses_as_python_3_9(script):
         ("scan_js_6.py", "KS007", "app.js", "const s = bcrypt.genSaltSync(4);\n"),
         ("scan_python_8.py", "KS008", "app.py", "import requests\nrequests.get(url, verify=False)\n"),
         ("scan_js_7.py", "KS008", "app.js", "const o = { rejectUnauthorized: false };\n"),
+        ("scan_python_9.py", "KS009", "app.py", "import jwt\nc = jwt.decode(t, options={'verify_signature': False})\n"),
+        ("scan_js_8.py", "KS009", "app.js", "jwt.verify(t, k, { algorithms: ['none'] });\n"),
         ("scan_js_3.py", "KS004", "crypt.js", "const c = createCipheriv(a, k, Buffer.alloc(16));\n"),
         ("scan_js.py", "KS003", "crypt.js", "const c = createCipheriv('rc4', key, '');\n"),
         ("scan_js.py", "KS001", "auth.js", "const h = md5(password);\n"),

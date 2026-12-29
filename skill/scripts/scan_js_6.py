@@ -28,7 +28,7 @@ from typing import Any, Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -252,6 +252,101 @@ def plain_js(text: str) -> str:
     return "".join(out)
 
 
+# ---- src/js_values.py ----
+
+ASSIGNED = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::[^=;,(){}]{1,60})?=(?![=>])\s*")
+PARAMETERS = re.compile(
+    r"(?:\b(if|while|switch|for)\s{0,9})?\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
+)
+MARK = re.compile(r"[()\[\]{}'\",;\n]")
+NUMBER = re.compile(r"(\d[\d_]*)(?:e(\d))?")
+WRITTEN = re.compile(
+    r"(?:(\+\+|--)\s{0,9})?([A-Za-z_$][\w$]*)((?:\s*(?:\.\s*[\w$]+|\[[^\[\]]{0,60}\]))*)"
+    r"\s*((?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)=|\+\+|--|=(?![=>]))?"
+)
+MAX_READ = 2000
+MAX_SEARCHED = 300_000
+
+
+class Reader:
+
+    def __init__(self, code: str) -> None:
+        self.code, self.searched, self.constants = code, 0, {}
+        for match in ASSIGNED.finditer(code):
+            self.constants[match.group(1)] = -1 if match.group(1) in self.constants else match.end()
+        for match in re.finditer(r"\bfunction\s+([\w$]+)", code):
+            self.constants.setdefault(match.group(1), match.start())
+        for match in WRITTEN.finditer(code):
+            before, name, chain, after = match.groups()
+            if before or after and (chain or after != "="):  # the first value no longer holds
+                self.constants[name] = -1
+        for match in PARAMETERS.finditer(code):
+            for name in (match.group(2) or match.group(3) or "").split(","):
+                if "=" not in name and not match.group(1):  # a default counts
+                    self.constants[name.split(":")[0].strip(" ?\n")] = -1
+
+    def pieces(self, start: int, one_value: bool = False, text: str = "") -> list:
+        code, found, depth, begin, quoted = text or self.code, [], 0, start, ""
+        for match in MARK.finditer(code, start, start + MAX_READ):
+            self.searched += 1
+            if self.searched > MAX_SEARCHED:
+                return []
+            char = match.group()
+            if quoted:
+                quoted = "" if char == quoted else quoted
+            elif char in "'\"":
+                quoted = char
+            elif char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+                if depth < 0:
+                    return found + [code[begin : match.start()].strip()]
+            elif not depth and (char == "," or one_value and (char == ";" or code[begin : match.start()].strip())):
+                found.append(code[begin : match.start()].strip())
+                begin = match.end()
+                if one_value:
+                    return found
+        return found + [code[begin:].strip()] if start + MAX_READ >= len(code) else []
+
+    def follow(self, text: str) -> str:
+        for _ in range(5):
+            text = re.sub(r"\s+as\s+[\w$.]+\s*\Z", "", text)
+            if not re.fullmatch(r"[A-Za-z_$][\w$]*", text):
+                return text
+            start = self.constants.get(text, -1)
+            text = (self.pieces(start, one_value=True) or [""])[0] if start >= 0 else ""
+        return ""
+
+    def number(self, text: str) -> int:
+        text = self.follow(text)
+        parts = re.fullmatch(r"([\w$]+)\s*(\*\*|<<|\*)\s*([\w$]+)", text)
+        if parts:
+            left, right = (self._plain(self.follow(part)) for part in (parts.group(1), parts.group(3)))
+            sign = parts.group(2)
+            if left is None or right is None or sign != "*" and right > 40 or left > 2**40:
+                return None
+            if sign == "<<":  # 32 bits
+                return (left << right % 32) % 2**32
+            return left * right if sign == "*" else left**right
+        return self._plain(text)
+
+    @staticmethod
+    def _plain(text: str) -> int:
+        match = NUMBER.fullmatch(text)
+        return int(match.group(1).replace("_", "")[:15]) * 10 ** int(match.group(2) or 0) if match else None
+
+    def options(self, text: str) -> dict:
+        text = self.follow(text)
+        if not text.startswith("{") or "..." in text:
+            return None
+        found = {}
+        for piece in self.pieces(1, text=text):
+            name, colon, value = piece.partition(":")
+            found[name.strip(" '\"\n")] = value.strip() if colon else name.strip()
+        return found or None  # nothing read: too long
+
+
 # ---- src/skipped_paths.py ----
 
 TEST_FILE = re.compile(
@@ -319,117 +414,27 @@ CALL = re.compile(
     r"|(genSalt(?:Sync)?)|argon2\s*\.\s*(hash))\s*\("
 )
 WEB_CRYPTO = re.compile(r"\{(?=[^{}]{0,400}?\bname\s*:\s*['\"]PBKDF2['\"])")
-ASSIGNED = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::[^=;,(){}]{1,60})?=(?![=>])\s*")
-PARAMETERS = re.compile(
-    r"(?:\b(if|while|switch|for)\s{0,9})?\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
-)
-MARK = re.compile(r"[()\[\]{}'\",;\n]")
-NUMBER = re.compile(r"(\d[\d_]*)(?:e(\d))?")
-WRITTEN = re.compile(
-    r"(?:(\+\+|--)\s{0,9})?([A-Za-z_$][\w$]*)((?:\s*(?:\.\s*[\w$]+|\[[^\[\]]{0,60}\]))*)"
-    r"\s*((?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)=|\+\+|--|=(?![=>]))?"
-)
 CALLBACK = re.compile(r"(?:async\s*)?(?:\(|function\b|[\w$]+\s*=>)")
 RANDOM = re.compile(r"(?:[\w$]+\s*\.\s*)*randomBytes(?:Sync)?\s*\(\s*(\d+)\s*\)(?:\s*\.\s*toString\([^()]*\))?")
 FIXED = re.compile(
     r"(?:(?:new\s+)?[\w$.]+(?:\(\s*\))?\s*\.\s*(?:from|encode|parse)\s*\(\s*)?"
     r"(['\"])[^'\"(]*\1\s*(?:,\s*['\"][^'\"]*['\"]\s*)?\)?"
 )
-MAX_READ = 2000
-MAX_SEARCHED = 300_000
 
 
-class _Reader:
-
-    def __init__(self, code: str) -> None:
-        self.code, self.searched, self.constants = code, 0, {}
-        for match in ASSIGNED.finditer(code):
-            self.constants[match.group(1)] = -1 if match.group(1) in self.constants else match.end()
-        for match in re.finditer(r"\bfunction\s+([\w$]+)", code):
-            self.constants.setdefault(match.group(1), match.start())
-        for match in WRITTEN.finditer(code):
-            before, name, chain, after = match.groups()
-            if before or after and (chain or after != "="):  # the first value no longer holds
-                self.constants[name] = -1
-        for match in PARAMETERS.finditer(code):
-            for name in (match.group(2) or match.group(3) or "").split(","):
-                if "=" not in name and not match.group(1):  # a parameter with a default counts with it
-                    self.constants[name.split(":")[0].strip(" ?\n")] = -1
-
-    def pieces(self, start: int, one_value: bool = False, text: str = "") -> list:
-        code, found, depth, begin, quoted = text or self.code, [], 0, start, ""
-        for match in MARK.finditer(code, start, start + MAX_READ):
-            self.searched += 1
-            if self.searched > MAX_SEARCHED:
-                return []
-            char = match.group()
-            if quoted:
-                quoted = "" if char == quoted else quoted
-            elif char in "'\"":
-                quoted = char
-            elif char in "([{":
-                depth += 1
-            elif char in ")]}":
-                depth -= 1
-                if depth < 0:
-                    return found + [code[begin : match.start()].strip()]
-            elif not depth and (char == "," or one_value and (char == ";" or code[begin : match.start()].strip())):
-                found.append(code[begin : match.start()].strip())
-                begin = match.end()
-                if one_value:
-                    return found
-        return found + [code[begin:].strip()] if start + MAX_READ >= len(code) else []
-
-    def follow(self, text: str) -> str:
-        for _ in range(5):
-            text = re.sub(r"\s+as\s+[\w$.]+\s*\Z", "", text)
-            if not re.fullmatch(r"[A-Za-z_$][\w$]*", text):
-                return text
-            start = self.constants.get(text, -1)
-            text = (self.pieces(start, one_value=True) or [""])[0] if start >= 0 else ""
-        return ""
-
-    def number(self, text: str) -> int:
-        text = self.follow(text)
-        parts = re.fullmatch(r"([\w$]+)\s*(\*\*|<<|\*)\s*([\w$]+)", text)
-        if parts:
-            left, right = (self._plain(self.follow(part)) for part in (parts.group(1), parts.group(3)))
-            sign = parts.group(2)
-            if left is None or right is None or sign != "*" and right > 40 or left > 2**40:
-                return None
-            if sign == "<<":  # 32 bits, as in JavaScript
-                return (left << right % 32) % 2**32
-            return left * right if sign == "*" else left**right
-        return self._plain(text)
-
-    @staticmethod
-    def _plain(text: str) -> int:
-        match = NUMBER.fullmatch(text)
-        return int(match.group(1).replace("_", "")[:15]) * 10 ** int(match.group(2) or 0) if match else None
-
-    def options(self, text: str) -> dict:
-        text = self.follow(text)
-        if not text.startswith("{") or "..." in text:
-            return None
-        found = {}
-        for piece in self.pieces(1, text=text):
-            name, colon, value = piece.partition(":")
-            found[name.strip(" '\"\n")] = value.strip() if colon else name.strip()
-        return found
-
-    def salt(self, text: str) -> list:
-        text = self.follow(text)
-        made = RANDOM.fullmatch(text)
-        if made and int(made.group(1)[:9]) < 16:
-            return [("low", SHORT_SALT.format(made.group(1)))]
-        return [("medium", FIXED_SALT)] if FIXED.fullmatch(text) else []
+def _salt(read: Reader, text: str) -> list:
+    text = read.follow(text)
+    made = RANDOM.fullmatch(text)
+    if made and int(made.group(1)[:9]) < 16:
+        return [("low", SHORT_SALT.format(made.group(1)))]
+    return [("medium", FIXED_SALT)] if FIXED.fullmatch(text) else []
 
 
 def _check(problem: Callable, *settings: Any) -> list:
     return [] if None in settings else problem(*settings)
 
 
-def _scrypt(read: _Reader, rest: list, sync: bool) -> list:
+def _scrypt(read: Reader, rest: list, sync: bool) -> list:
     if len(rest) >= 4:  # scrypt-js: N, r, p, length
         return _check(scrypt_problem, *(read.number(text) for text in rest[:3]))
     if not rest:
@@ -438,7 +443,7 @@ def _scrypt(read: _Reader, rest: list, sync: bool) -> list:
     if third.startswith("{"):
         options = read.options(third)
     elif not third and len(rest) == 1 and not sync:
-        return []  # a length for Node, or options for @noble/hashes
+        return []  # Node's length or @noble/hashes options
     elif len(rest) > 1 and not CALLBACK.match(read.follow(rest[1])):
         options = read.options(rest[1])
     if options is None:
@@ -447,17 +452,17 @@ def _scrypt(read: _Reader, rest: list, sync: bool) -> list:
     return _check(scrypt_problem, *(read.number(options.get(a) or options.get(b) or usual) for a, b, usual in names))
 
 
-def _problems(read: _Reader, match: re.Match) -> list:
+def _problems(read: Reader, match: re.Match) -> list:
     pbkdf2, scrypt, crypto_js, bcrypt_hash, bcrypt_salt, _ = match.groups()
     arguments = read.pieces(match.end())
     if any(text.startswith("...") for text in arguments):
-        return []  # the positions of the others are not known
+        return []  # the other positions are not known
     if bcrypt_salt:
         return _check(bcrypt_problem, read.number(arguments[0])) if arguments else []
     if len(arguments) < 2:
         return []
     password, second, *rest = arguments
-    salt = read.salt(second)
+    salt = _salt(read, second)
     if bcrypt_hash:
         return _check(bcrypt_problem, read.number(second)) or salt
     if scrypt:
@@ -473,13 +478,13 @@ def _problems(read: _Reader, match: re.Match) -> list:
     if pbkdf2:
         if len(rest) == 2 and read.follow(rest[1]).startswith("{"):  # @noble/hashes: hash, password, salt, { c }
             count = (read.options(rest[1]) or {}).get("c", "")
-            return read.salt(rest[0]) + _check(pbkdf2_problem, read.number(count), password)
+            return _salt(read, rest[0]) + _check(pbkdf2_problem, read.number(count), password)
         if len(rest) == 2 and read.number(rest[0]) is None:
-            return []  # Node or @noble/hashes: the salt could be either argument
+            return []  # Node or @noble/hashes: either could be the salt
         hash_name = read.follow(rest[2]) if len(rest) > 2 else ""
         return salt + (_check(pbkdf2_problem, read.number(rest[0]), hash_name) if rest else [])
     options = read.options(second) or {}
-    found = read.salt(options.get("salt", ""))
+    found = _salt(read, options.get("salt", ""))
     if {"memoryCost", "timeCost"} & set(options):
         costs = options.get("memoryCost", "65536"), options.get("timeCost", "3")
         found += _check(argon2_problem, *map(read.number, costs))
@@ -488,17 +493,16 @@ def _problems(read: _Reader, match: re.Match) -> list:
 
 @rule("KS007")
 def ks007_weak_kdf(name: str, language: str, text: str) -> Iterator[Finding]:
-    if language not in ("javascript", "typescript") or TEST_FILE.search(name):
-        return
-    if not re.search(r"pbkdf2|scrypt|bcrypt|argon2|genSalt", text, re.I):
+    known = language in ("javascript", "typescript") and re.search(r"pbkdf2|scrypt|bcrypt|argon2|genSalt", text, re.I)
+    if not known or TEST_FILE.search(name):
         return
     code = plain_js(text)
-    read = _Reader(code)
+    read = Reader(code)
     found = [(match.start(), _problems(read, match)) for match in CALL.finditer(code)]
     for match in WEB_CRYPTO.finditer(code):
         options = read.options("{" + ", ".join(read.pieces(match.end())) + "}") or {}
         cost = _check(pbkdf2_problem, read.number(options.get("iterations", "")), options.get("hash", ""))
-        found.append((match.start(), read.salt(options.get("salt", "")) + cost))
+        found.append((match.start(), _salt(read, options.get("salt", "")) + cost))
     lines, starts = line_index(text)
     by_line = {}
     for offset, problems in found:

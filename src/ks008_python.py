@@ -28,7 +28,7 @@ MAIL_LIBRARY = re.compile(r"(?:smtplib|imaplib|poplib)\b")
 UNVERIFIED = re.compile(r"ssl\._create_(?:unverified|stdlib)_context")
 OLD_VERSION = re.compile(r"ssl\.(?:PROTOCOL_|TLSVersion\.)(?:SSLv[23]|TLSv1|TLSv1_1)")
 THIS_COMPUTER = re.compile(
-    r"(?:https?://)?(?:[^/@]*@)?(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?::\d+)?(?:[/?#]|\Z)", re.I
+    r"(?:https?://)?(?:[^/?#@]*@)?(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?::\d+)?(?:[/?#]|\Z)", re.I
 )
 
 
@@ -51,8 +51,12 @@ def _keyword_problem(call: ast.Call, called: str, keyword: str, value: ast.AST) 
             return NO_HOST
     if constant is True and keyword in OFF_WHEN_TRUE:
         return KEEP_ON
-    # a server with its own certfile that asks visitors for no certificate is normal
-    server = called.startswith(("uvicorn.", "hypercorn.")) or any(k.arg == "certfile" for k in call.keywords)
+    # a server that asks visitors for no certificate is normal; self.ssl_cert_reqs is a server's own setting
+    server = called.startswith(("uvicorn.", "hypercorn.")) or any(
+        keyword.arg == "server_side" and getattr(keyword.value, "value", None) is True
+        or keyword.arg == "cert_reqs" and getattr(keyword.value, "attr", "") == "ssl_cert_reqs"
+        for keyword in call.keywords
+    )
     if keyword in ("cert_reqs", "ssl_cert_reqs") and not server:
         # redis: ssl_cert_reqs=None turns the check off; urllib3: cert_reqs=None means the default
         if str(constant).upper() == "CERT_NONE" or _is_cert_none(value) or (
@@ -62,9 +66,10 @@ def _keyword_problem(call: ast.Call, called: str, keyword: str, value: ast.AST) 
     return ""
 
 
-def _is_local(call: ast.Call, options: dict, constants: dict) -> bool:
+def _is_local(call: ast.Call, called: str, options: dict, constants: dict) -> bool:
     """Is the address given to this call this computer?"""
-    position = 1 if getattr(call.func, "attr", "") in ("request", "stream") else 0  # after the HTTP method
+    method = getattr(call.func, "attr", "") or called.rpartition(".")[2]
+    position = 1 if method in ("request", "stream") else 0  # after the HTTP method
     given = options.get("url") or options.get("base_url") or options.get("host") or call.args[position : position + 1]
     address = follow(given[0] if isinstance(given, list) and given else given or None, constants)
     return isinstance(address, ast.Constant) and bool(THIS_COMPUTER.match(str(address.value)))
@@ -98,12 +103,12 @@ def _call_problem(call: ast.Call, names: dict, constants: dict, awaited: bool) -
         known = follow(value, constants, "CERT_NONE")
         problem = keyword and _keyword_problem(call, called, keyword, known)
         if problem:
-            return "low" if _is_local(call, options, constants) else "high", problem
+            return "low" if _is_local(call, called, options, constants) else "high", problem
     if None in options:  # **options: the context could be in there
         return None
     # the standard library has nothing to await: that is another library, such as aiosmtplib
     if not awaited and _is_unsafe_mail(call, called, options, names, constants):
-        return "low" if _is_local(call, options, constants) else "medium", NO_CONTEXT
+        return "low" if _is_local(call, called, options, constants) else "medium", NO_CONTEXT
     given = [full_name(arg, names) for arg in [*call.args, *options.values()]]
     if "OpenSSL.SSL.VERIFY_NONE" in given:
         return "high", KEEP_ON
@@ -114,15 +119,15 @@ def _call_problem(call: ast.Call, names: dict, constants: dict, awaited: bool) -
 
 def _assignment_problem(target: ast.AST, value: ast.AST, names: dict, constants: dict) -> tuple:
     """(severity, message) for session.verify = False and the like, or None."""
+    setting = getattr(target, "attr", "")
     context = follow(getattr(target, "value", None), constants)
-    if isinstance(context, ast.Call) and any(
+    if setting != "minimum_version" and isinstance(context, ast.Call) and any(
         getattr(arg, "attr", "") in ("PROTOCOL_TLS_SERVER", "CLIENT_AUTH")
         for arg in [*context.args, *(keyword.value for keyword in context.keywords)]
     ):
         return None  # a server that asks visitors for no certificate is normal
     known = follow(value, constants)
     off = isinstance(known, ast.Constant) and known.value is False
-    setting = getattr(target, "attr", "")
     if setting == "verify" and off:
         return "high", KEEP_ON
     if setting == "check_hostname" and off:
