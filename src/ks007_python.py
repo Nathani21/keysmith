@@ -38,7 +38,10 @@ RANDOM = re.compile(r"os\.urandom|secrets\.token_bytes|Crypto(?:dome)?\.Random\.
 
 
 def _constants(tree: ast.Module) -> dict:
-    """KEY, self.key or Config.KEY -> its only value in the file. A parameter counts with its default."""
+    """KEY or Config.KEY -> its only value in the file. A parameter counts with its default.
+
+    It also holds id(node) -> "Config.KEY" for each self.KEY and cls.KEY inside class Config.
+    """
     values, owners, known = {}, {}, set()
 
     def give(name, value):
@@ -47,11 +50,13 @@ def _constants(tree: ast.Module) -> dict:
     def give_target(target, value):
         known.add(id(target))
         path, owner = ast.unparse(target), owners.get(id(target))
-        for name in [f"{prefix}.{path}" for prefix in (owner, "self", "cls")] if owner else [path]:
-            give(name, value)
+        give(f"{owner}.{path}" if owner else values.get(id(target)) or path, value)
 
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):  # names in a class body belong to the class
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Attribute) and getattr(inner.value, "id", "") in ("self", "cls"):
+                    values[id(inner)] = f"{node.name}.{inner.attr}"
             for statement in node.body:
                 if isinstance(statement, (ast.Assign, ast.AnnAssign)):
                     for target in getattr(statement, "targets", None) or [statement.target]:
@@ -75,7 +80,7 @@ def _follow(node: ast.AST, constants: dict) -> ast.AST:
     for _ in range(5):
         if not isinstance(node, (ast.Name, ast.Attribute)):
             return node
-        node = constants.get(ast.unparse(node))
+        node = constants.get(constants.get(id(node)) or ast.unparse(node))
     return None
 
 

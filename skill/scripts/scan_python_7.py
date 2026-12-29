@@ -268,8 +268,8 @@ FIXED_SALT = "the salt is written in the code, so equal passwords give equal res
 SHORT_SALT = "the salt has only {} random bytes; use 16"
 
 PBKDF2_NEEDS = {"sha1": 1_400_000, "sha256": 600_000, "sha512": 220_000}
-SCRYPT_NEEDS = ((2**17, 1), (2**16, 2), (2**15, 3), (2**14, 5), (2**13, 10))  # (N, p) with r = 8
-ARGON2_NEEDS = ((47104, 1), (19456, 2), (12288, 3), (9216, 4), (7168, 5))  # (KiB of memory, passes)
+SCRYPT_NEEDS = ((2**17, 1), (2**16, 2), (2**15, 3), (2**14, 5), (2**13, 10))
+ARGON2_NEEDS = ((47104, 1), (19456, 2), (12288, 3), (9216, 4), (7168, 5))
 
 
 def _severity(share: float) -> str:
@@ -277,7 +277,7 @@ def _severity(share: float) -> str:
 
 
 def pbkdf2_problem(iterations: int, hash_name: str) -> list:
-    known = re.sub(r"\W|_|name", "", hash_name.lower())  # "SHA-256", sha256, { name: "SHA-256" }
+    known = re.sub(r"\W|_|name", "", hash_name.lower())
     known = {"sha": "sha1", "md5": "sha1", "sha384": "sha512"}.get(known, known)
     needed = PBKDF2_NEEDS.get(known, 220_000)
     if iterations >= needed:
@@ -346,11 +346,13 @@ def _constants(tree: ast.Module) -> dict:
     def give_target(target, value):
         known.add(id(target))
         path, owner = ast.unparse(target), owners.get(id(target))
-        for name in [f"{prefix}.{path}" for prefix in (owner, "self", "cls")] if owner else [path]:
-            give(name, value)
+        give(f"{owner}.{path}" if owner else values.get(id(target)) or path, value)
 
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):  # names in a class body belong to the class
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Attribute) and getattr(inner.value, "id", "") in ("self", "cls"):
+                    values[id(inner)] = f"{node.name}.{inner.attr}"
             for statement in node.body:
                 if isinstance(statement, (ast.Assign, ast.AnnAssign)):
                     for target in getattr(statement, "targets", None) or [statement.target]:
@@ -373,7 +375,7 @@ def _follow(node: ast.AST, constants: dict) -> ast.AST:
     for _ in range(5):
         if not isinstance(node, (ast.Name, ast.Attribute)):
             return node
-        node = constants.get(ast.unparse(node))
+        node = constants.get(constants.get(id(node)) or ast.unparse(node))
     return None
 
 

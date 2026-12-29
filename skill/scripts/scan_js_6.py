@@ -268,8 +268,8 @@ FIXED_SALT = "the salt is written in the code, so equal passwords give equal res
 SHORT_SALT = "the salt has only {} random bytes; use 16"
 
 PBKDF2_NEEDS = {"sha1": 1_400_000, "sha256": 600_000, "sha512": 220_000}
-SCRYPT_NEEDS = ((2**17, 1), (2**16, 2), (2**15, 3), (2**14, 5), (2**13, 10))  # (N, p) with r = 8
-ARGON2_NEEDS = ((47104, 1), (19456, 2), (12288, 3), (9216, 4), (7168, 5))  # (KiB of memory, passes)
+SCRYPT_NEEDS = ((2**17, 1), (2**16, 2), (2**15, 3), (2**14, 5), (2**13, 10))
+ARGON2_NEEDS = ((47104, 1), (19456, 2), (12288, 3), (9216, 4), (7168, 5))
 
 
 def _severity(share: float) -> str:
@@ -277,7 +277,7 @@ def _severity(share: float) -> str:
 
 
 def pbkdf2_problem(iterations: int, hash_name: str) -> list:
-    known = re.sub(r"\W|_|name", "", hash_name.lower())  # "SHA-256", sha256, { name: "SHA-256" }
+    known = re.sub(r"\W|_|name", "", hash_name.lower())
     known = {"sha": "sha1", "md5": "sha1", "sha384": "sha512"}.get(known, known)
     needed = PBKDF2_NEEDS.get(known, 220_000)
     if iterations >= needed:
@@ -313,27 +313,30 @@ def worst(problems: list) -> tuple:
 
 # ---- src/ks007_js.py ----
 
-CRYPTO_JS_DEFAULT = "PBKDF2 without iterations: crypto-js before 4.2 runs only 1; set iterations to 600,000 with SHA256"
+CRYPTO_JS_DEFAULT = "PBKDF2 without iterations: crypto-js before 4.2 runs only 1; set 600,000 with SHA256"
 CALL = re.compile(
     r"(?<!function )\b(?:(pbkdf2(?:Sync|Async)?)|(scrypt(?:Sync|Async)?)|(PBKDF2)|bcrypt(?:js)?\s*\.\s*(hash(?:Sync)?)"
     r"|(genSalt(?:Sync)?)|argon2\s*\.\s*(hash))\s*\("
 )
 WEB_CRYPTO = re.compile(r"\{(?=[^{}]{0,400}?\bname\s*:\s*['\"]PBKDF2['\"])")
 ASSIGNED = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::[^=;,(){}]{1,60})?=(?![=>])\s*")
-PARAMETERS = re.compile(r"\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>")
+PARAMETERS = re.compile(
+    r"(?:\b(if|while|switch|for)\s{0,9})?\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
+)
 MARK = re.compile(r"[()\[\]{}'\",;\n]")
 NUMBER = re.compile(r"(\d[\d_]*)(?:e(\d))?")
-CHANGED = re.compile(
-    r"(?:\+\+|--)\s*([\w$]+)|(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:(?:\.\s*[\w$]+\s*|\[[^\[\]]{0,60}\]\s*)+=(?![=>])"
-    r"|(?:[-+*/%&|^]|\*\*|<<|>>|&&|\|\||\?\?)=|\+\+|--)"
+WRITTEN = re.compile(
+    r"(?:(\+\+|--)\s{0,9})?([A-Za-z_$][\w$]*)((?:\s*(?:\.\s*[\w$]+|\[[^\[\]]{0,60}\]))*)"
+    r"\s*((?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)=|\+\+|--|=(?![=>]))?"
 )
+CALLBACK = re.compile(r"(?:async\s*)?(?:\(|function\b|[\w$]+\s*=>)")
 RANDOM = re.compile(r"(?:[\w$]+\s*\.\s*)*randomBytes(?:Sync)?\s*\(\s*(\d+)\s*\)(?:\s*\.\s*toString\([^()]*\))?")
 FIXED = re.compile(
-    r"(?:(?:Buffer\s*\.\s*from|new\s+TextEncoder\(\s*\)\s*\.\s*encode|[\w$.]+\s*\.\s*(?:parse|encode))\s*\(\s*)?"
+    r"(?:(?:new\s+)?[\w$.]+(?:\(\s*\))?\s*\.\s*(?:from|encode|parse)\s*\(\s*)?"
     r"(['\"])[^'\"(]*\1\s*(?:,\s*['\"][^'\"]*['\"]\s*)?\)?"
 )
-MAX_READ = 2000  # characters read for one argument list
-MAX_SEARCHED = 300_000  # brackets and commas read per file, so hostile files stay fast
+MAX_READ = 2000
+MAX_SEARCHED = 300_000
 
 
 class _Reader:
@@ -342,11 +345,15 @@ class _Reader:
         self.code, self.searched, self.constants = code, 0, {}
         for match in ASSIGNED.finditer(code):
             self.constants[match.group(1)] = -1 if match.group(1) in self.constants else match.end()
-        for match in CHANGED.finditer(code):
-            self.constants[match.group(1) or match.group(2)] = -1
+        for match in re.finditer(r"\bfunction\s+([\w$]+)", code):
+            self.constants.setdefault(match.group(1), match.start())
+        for match in WRITTEN.finditer(code):
+            before, name, chain, after = match.groups()
+            if before or after and (chain or after != "="):  # the first value no longer holds
+                self.constants[name] = -1
         for match in PARAMETERS.finditer(code):
-            for name in (match.group(1) or match.group(2) or "").split(","):
-                if "=" not in name:  # a parameter with a default counts with it
+            for name in (match.group(2) or match.group(3) or "").split(","):
+                if "=" not in name and not match.group(1):  # a parameter with a default counts with it
                     self.constants[name.split(":")[0].strip(" ?\n")] = -1
 
     def pieces(self, start: int, one_value: bool = False, text: str = "") -> list:
@@ -387,9 +394,12 @@ class _Reader:
         parts = re.fullmatch(r"([\w$]+)\s*(\*\*|<<|\*)\s*([\w$]+)", text)
         if parts:
             left, right = (self._plain(self.follow(part)) for part in (parts.group(1), parts.group(3)))
-            if left is None or right is None or parts.group(2) != "*" and right > 40 or left > 2**40:
+            sign = parts.group(2)
+            if left is None or right is None or sign != "*" and right > 40 or left > 2**40:
                 return None
-            return {"**": lambda: left**right, "<<": lambda: (left << right % 32) % 2**32, "*": lambda: left * right}[parts.group(2)]()
+            if sign == "<<":  # 32 bits, as in JavaScript
+                return (left << right % 32) % 2**32
+            return left * right if sign == "*" else left**right
         return self._plain(text)
 
     @staticmethod
@@ -429,7 +439,7 @@ def _scrypt(read: _Reader, rest: list, sync: bool) -> list:
         options = read.options(third)
     elif not third and len(rest) == 1 and not sync:
         return []  # a length for Node, or options for @noble/hashes
-    elif len(rest) > 1 and not re.match(r"(?:async\s*)?(?:\(|function\b|[\w$]+\s*=>)", rest[1]):
+    elif len(rest) > 1 and not CALLBACK.match(read.follow(rest[1])):
         options = read.options(rest[1])
     if options is None:
         return []
@@ -440,29 +450,34 @@ def _scrypt(read: _Reader, rest: list, sync: bool) -> list:
 def _problems(read: _Reader, match: re.Match) -> list:
     pbkdf2, scrypt, crypto_js, bcrypt_hash, bcrypt_salt, _ = match.groups()
     arguments = read.pieces(match.end())
+    if any(text.startswith("...") for text in arguments):
+        return []  # the positions of the others are not known
     if bcrypt_salt:
         return _check(bcrypt_problem, read.number(arguments[0])) if arguments else []
     if len(arguments) < 2:
         return []
     password, second, *rest = arguments
+    salt = read.salt(second)
     if bcrypt_hash:
-        return _check(bcrypt_problem, read.number(second)) or read.salt(second)
+        return _check(bcrypt_problem, read.number(second)) or salt
     if scrypt:
-        return read.salt(second) + _scrypt(read, rest, scrypt.endswith("Sync"))
+        return salt + _scrypt(read, rest, scrypt.endswith("Sync"))
     if crypto_js:
         options = read.options(rest[0]) if rest else {}
         if options is None:
-            return read.salt(second)
+            return salt
         if "iterations" not in options:
-            return read.salt(second) + [("high", CRYPTO_JS_DEFAULT)]
+            return salt + [("high", CRYPTO_JS_DEFAULT)]
         hash_name = options.get("hasher", "SHA256").rpartition(".")[2]
-        return read.salt(second) + _check(pbkdf2_problem, read.number(options["iterations"]), hash_name)
+        return salt + _check(pbkdf2_problem, read.number(options["iterations"]), hash_name)
     if pbkdf2:
         if len(rest) == 2 and read.follow(rest[1]).startswith("{"):  # @noble/hashes: hash, password, salt, { c }
             count = (read.options(rest[1]) or {}).get("c", "")
             return read.salt(rest[0]) + _check(pbkdf2_problem, read.number(count), password)
+        if len(rest) == 2 and read.number(rest[0]) is None:
+            return []  # Node or @noble/hashes: the salt could be either argument
         hash_name = read.follow(rest[2]) if len(rest) > 2 else ""
-        return read.salt(second) + (_check(pbkdf2_problem, read.number(rest[0]), hash_name) if rest else [])
+        return salt + (_check(pbkdf2_problem, read.number(rest[0]), hash_name) if rest else [])
     options = read.options(second) or {}
     found = read.salt(options.get("salt", ""))
     if {"memoryCost", "timeCost"} & set(options):
