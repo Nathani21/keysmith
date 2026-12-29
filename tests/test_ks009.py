@@ -117,6 +117,22 @@ def test_python_look_alikes_are_not_flagged(tmp_path, source):
         ('import jwt from \'jsonwebtoken\';\njwt.verify(t, k, {algorithms:[\'HS256\',"none"]})', 2, "high"),
         ("var a = require('a'), jwt = require('jsonwebtoken')\njwt.sign({ id }, K)", 2, "medium"),
         ("import { decodeProtectedHeader, jwtVerify } from 'jose'\njwtVerify(t, k, { algorithms: [decodeProtectedHeader(t).alg] })", 2, "high"),
+        ("import * as jose from 'jose';\nconst x = 1;\nawait new jose.SignJWT({ sub: 'u' })\n  .setProtectedHeader({ alg: 'HS256' })\n  .sign(k);", 3, "medium"),
+        ("import { SignJWT as Token } from 'jose';\nawait new Token({ sub: 'u' }).sign(k)", 2, "medium"),
+        ("import * as jose from 'jose';\njose.decodeJwt(t)", 2, "medium"),
+        ("const jose = require('jose')\njose.UnsecuredJWT.decode(t)", 2, "high"),
+        ("import jwt from 'jsonwebtoken'\njwt.sign({ id }, K, ({ issuer: 'a' }))", 2, "medium"),
+        ("import jwt from 'jsonwebtoken'\njwt.sign({ id }, K, (e: Error | null, t?: string): void => {})", 2, "medium"),
+        ("import jwt from 'jsonwebtoken'\njwt.sign({ id }, K, async (e, t) => { done(t) })", 2, "medium"),
+        ("import { decode, verify } from 'jsonwebtoken'\ndecode(t)", 2, "medium"),
+        ("import jwt from 'jsonwebtoken'\nconst check = jwt.verify\njwt.decode(t)", 3, "medium"),
+        ("import { decodeJwt, jwtVerify } from 'jose'\ndecodeJwt(t)", 2, "medium"),
+        ("import jwt from 'jsonwebtoken'\nconst { sign } = jwt\nsign({ id }, K)", 3, "medium"),
+        ("import jwt from 'jsonwebtoken'\nfunction verifyToken(t) { return jwt.decode(t) }\nverifyToken(x)", 2, "medium"),
+        ("import jwt from 'jsonwebtoken'\nconst verifyToken = (t) => jwt.decode(t)\nverifyToken(x)", 2, "medium"),
+        ("import jwt from 'jsonwebtoken'\nclass A { verifyToken(t: string): any {\n return jwt.decode(t) } }", 3, "medium"),
+        ("import jwt from 'jsonwebtoken'\nconst BAD = 'none'\njwt.verify(t, k, { algorithms: ['HS256', BAD] })", 3, "high"),
+        ("import jwt from 'jsonwebtoken'\nconst OTHER = 'RS256'\njwt.verify(t, k, { algorithms: ['HS256', OTHER] })", 3, "medium"),
     ],
 )
 def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -151,6 +167,16 @@ def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
         "import jwt from 'jsonwebtoken';\njwt.sign({ id: '" + "a" * 3000 + "' }, K, { expiresIn: 1 })",
         "import { SignJWT } from 'jose'\nnew SignJWT(claims).setProtectedHeader({ alg }).sign(k)",
         "const x = { algorithms: ['HS256','RS256'] }",
+        "import * as jose from 'jose';\nnew jose.SignJWT({ sub: 'u' }).setExpirationTime('1h').sign(k)",
+        "import { SignJWT } from 'jose';\nnew SignJWT({ exp: 2000000000 }).sign(k)",
+        "import { SignJWT } from 'other'\nnew SignJWT({ a: 1 }).sign(jwtKey)",
+        "import jwt from 'jsonwebtoken'\njwt.sign({ id }, K, ({ expiresIn: '1h' }))",
+        "import jwt from 'jsonwebtoken'\njwt.sign({ id }, K, (a ? b : c))",
+        "import { decode, verify } from 'jsonwebtoken'\ndecode(t); verify<P>(t, k)",
+        "import { decode, verify as check } from 'jsonwebtoken'\ndecode(t); check(t, k)",
+        "import jwt from 'jsonwebtoken'\nconst { sign, verify } = jwt\njwt.decode(t); verify(t, k)",
+        "import jwt from 'jsonwebtoken'\nimport { verifyToken } from './auth'\nif (verifyToken(t)) { jwt.decode(t) }",
+        "import jwt from 'jsonwebtoken'\nconst { alg } = decoded.header\njwt.verify(t, k, { algorithms: ['HS256', jwk.alg] })",
     ],
 )
 def test_js_look_alikes_are_not_flagged(tmp_path, source):
@@ -186,6 +212,8 @@ HOSTILE = {
     "open braces": "{ alg " * 80_000,
     "headers": "header" * 80_000,
     "spaces": "const { alg } = " + " " * 400_000,
+    "verifiers": "verify(a) " * 50_000,
+    "unpacked": "{ a } = b " * 50_000,
     "chains": "new SignJWT(a)." * 30_000,
 }
 
@@ -200,6 +228,7 @@ def test_js_hostile_files_stay_fast(kind):
 PYTHON_HOSTILE = {
     "many tokens": "jwt.encode(p, k)\n" * 20_000,
     "a big dictionary": "D = {" + "'a': 1, " * 40_000 + "}\n" + "jwt.encode(D, k)\n" * 20_000,
+    "a big dict call": "D = dict(" + ", ".join(f"a{n}=1" for n in range(20_000)) + ")\n" + "jwt.encode(D, k)\n" * 20_000,
     "a big list": "A = [" + "'HS256', " * 20_000 + "]\n" + "jwt.decode(t, k, algorithms=A)\n" * 8_000,
 }
 

@@ -331,7 +331,7 @@ def _is_cert_none(node: ast.AST) -> bool:
     return "CERT_NONE" in (getattr(node, "attr", ""), getattr(node, "id", ""))
 
 
-def _keyword_problem(call: ast.Call, called: str, keyword: str, value: ast.AST) -> str:
+def _keyword_problem(call: ast.Call, called: str, keyword: str, value: ast.AST, constants: dict) -> str:
     constant = getattr(value, "value", "?") if isinstance(value, ast.Constant) else "?"
     last = called.rpartition(".")[2] or getattr(call.func, "attr", "")
     if constant is False:
@@ -344,11 +344,11 @@ def _keyword_problem(call: ast.Call, called: str, keyword: str, value: ast.AST) 
             return NO_HOST
     if constant is True and keyword in OFF_WHEN_TRUE:
         return KEEP_ON
-    # a server that asks visitors for no certificate is normal; self.ssl_cert_reqs is a server's own setting
-    server = called.startswith(("uvicorn.", "hypercorn.")) or any(
-        keyword.arg == "server_side" and getattr(keyword.value, "value", None) is True
-        or keyword.arg == "cert_reqs" and getattr(keyword.value, "attr", "") == "ssl_cert_reqs"
-        for keyword in call.keywords
+    # a server that asks visitors for no certificate is normal; uvicorn's helper passes on its own setting
+    settings = {item.arg: item.value for item in call.keywords}
+    server = called.startswith(("uvicorn.", "hypercorn.")) or (
+        getattr(follow(settings.get("server_side"), constants), "value", None) is True
+        or "create_ssl_context" in (last, getattr(call.func, "id", "")) and getattr(settings.get("cert_reqs"), "attr", "") == "ssl_cert_reqs"
     )
     if keyword in ("cert_reqs", "ssl_cert_reqs") and not server:
         # redis: ssl_cert_reqs=None turns the check off; urllib3: cert_reqs=None means the default
@@ -391,7 +391,7 @@ def _call_problem(call: ast.Call, names: dict, constants: dict, awaited: bool) -
     options = {keyword.arg: keyword.value for keyword in call.keywords}
     for keyword, value in options.items():
         known = follow(value, constants, "CERT_NONE")
-        problem = keyword and _keyword_problem(call, called, keyword, known)
+        problem = keyword and _keyword_problem(call, called, keyword, known, constants)
         if problem:
             return "low" if _is_local(call, called, options, constants) else "high", problem
     if None in options:  # **options: the context could be in there

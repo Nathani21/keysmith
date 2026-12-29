@@ -345,10 +345,12 @@ def _changed_names(nodes: list) -> set:
 
 def _entries(node: ast.AST, constants: dict) -> dict:
     node = follow(node, constants)
+    if len(getattr(node, "keywords", None) or getattr(node, "keys", None) or ()) > MAX_ITEMS:
+        return None
     if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "dict" and not node.args:
         found = {keyword.arg: keyword.value for keyword in node.keywords}
         return None if None in found else found
-    if not isinstance(node, ast.Dict) or len(node.keys) > MAX_ITEMS or not all(isinstance(key, ast.Constant) for key in node.keys):
+    if not isinstance(node, ast.Dict) or not all(isinstance(key, ast.Constant) for key in node.keys):
         return None
     return {key.value: value for key, value in zip(node.keys, node.values)}
 
