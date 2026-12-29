@@ -30,22 +30,18 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
-# Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
 
-# Bytes read to decide whether a file is binary.
 BINARY_SNIFF_BYTES = 8192
 
-# Dependency, build and cache folders: not the project's own code.
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__",
     ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
     "dist", "build", ".next", "vendor",
 })
 
-# File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
     **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
@@ -72,10 +68,8 @@ class ScanResult:
     skipped: list = field(default_factory=list)
 
 
-# Every @rule, in ID order. A rule takes (path, language, text) and yields Findings.
 RULES: list = []
 
-# Longest snippet shown in a report; longer lines are cut.
 MAX_SNIPPET = 120
 
 
@@ -101,10 +95,8 @@ def snippet_at(lines: list, line: int) -> str:
     return stripped
 
 
-# Language -> function returning why a file cannot be analysed, or "".
 SOURCE_CHECKS: dict = {}
 
-# Set at the end of each generated script; other languages are left to other scripts.
 SCRIPT_NAME = "keysmith"
 ACTIVE_LANGUAGES = frozenset(LANGUAGES.values())
 
@@ -161,11 +153,11 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except RecursionError:
+            except Exception as error:  # one odd file must never cost the user the whole report
                 rule_id = getattr(check, "rule_id", "a rule")
-                result.skipped.append(
-                    {"path": name, "reason": f"{rule_id}: code too deeply nested to analyse"}
-                )
+                deep = isinstance(error, RecursionError)
+                why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
+                result.skipped.append({"path": name, "reason": f"{rule_id}: {why}"})
     result.findings.sort(key=lambda f: (f.path, f.line, f.rule))
     return result
 
@@ -246,7 +238,6 @@ def name_parts(identifier: str) -> list:
 
 PASSWORD_WORDS = frozenset({"password", "passwd", "passphrase", "pwd", "pw", "pass"})
 
-# Next to a password word, these mean something else: a reset token, a label.
 NOT_A_PASSWORD = frozenset(
     {"token", "reset", "url", "link", "hint", "policy", "length", "len", "min", "max",
      "label", "field", "regex", "pattern", "prompt", "file", "path", "hash", "hashed"}
@@ -284,13 +275,10 @@ FAST_HASHES = frozenset(
      "sha3_384", "sha3_512", "blake2b", "blake2s"}
 )
 
-# hashlib.new and its aliases take the algorithm as an argument.
 HASHLIB_NEW = "new"
 
-# Prefix for a name bound to a hash object: "object:md5".
 OBJECT = "object:"
 
-# Event kinds, in the order they apply at one position.
 CALL, BIND, LOOP_START, LOOP_END = range(4)
 
 SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)

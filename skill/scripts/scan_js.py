@@ -28,22 +28,18 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
-# Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
 
-# Bytes read to decide whether a file is binary.
 BINARY_SNIFF_BYTES = 8192
 
-# Dependency, build and cache folders: not the project's own code.
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__",
     ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
     "dist", "build", ".next", "vendor",
 })
 
-# File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
     **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
@@ -70,10 +66,8 @@ class ScanResult:
     skipped: list = field(default_factory=list)
 
 
-# Every @rule, in ID order. A rule takes (path, language, text) and yields Findings.
 RULES: list = []
 
-# Longest snippet shown in a report; longer lines are cut.
 MAX_SNIPPET = 120
 
 
@@ -99,10 +93,8 @@ def snippet_at(lines: list, line: int) -> str:
     return stripped
 
 
-# Language -> function returning why a file cannot be analysed, or "".
 SOURCE_CHECKS: dict = {}
 
-# Set at the end of each generated script; other languages are left to other scripts.
 SCRIPT_NAME = "keysmith"
 ACTIVE_LANGUAGES = frozenset(LANGUAGES.values())
 
@@ -159,11 +151,11 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except RecursionError:
+            except Exception as error:  # one odd file must never cost the user the whole report
                 rule_id = getattr(check, "rule_id", "a rule")
-                result.skipped.append(
-                    {"path": name, "reason": f"{rule_id}: code too deeply nested to analyse"}
-                )
+                deep = isinstance(error, RecursionError)
+                why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
+                result.skipped.append({"path": name, "reason": f"{rule_id}: {why}"})
     result.findings.sort(key=lambda f: (f.path, f.line, f.rule))
     return result
 
@@ -223,7 +215,6 @@ def name_parts(identifier: str) -> list:
 
 PASSWORD_WORDS = frozenset({"password", "passwd", "passphrase", "pwd", "pw", "pass"})
 
-# Next to a password word, these mean something else: a reset token, a label.
 NOT_A_PASSWORD = frozenset(
     {"token", "reset", "url", "link", "hint", "policy", "length", "len", "min", "max",
      "label", "field", "regex", "pattern", "prompt", "file", "path", "hash", "hashed"}
@@ -237,7 +228,6 @@ def is_password_name(identifier: str) -> bool:
 
 # ---- src/js_helpers.py ----
 
-# Longest argument list read after a JS hash call, in characters.
 MAX_JS_ARGS = 2000
 
 
@@ -272,7 +262,6 @@ def line_of(starts: list, offset: int) -> int:
 JS_TEMPLATE = re.compile(r"\\.|`|\$\{", re.S)
 JS_SKIP = re.compile(r"//[^\n\r]*|/\*.*?(?:\*/|\Z)|'(?:\\.|[^'\\\n\r])*'?|\"(?:\\.|[^\"\\\n\r])*\"?|`|[{}]"
     r"|/(?:\\.|\[(?:\\.|[^\]\\\n\r]){0,200}\]|[^/\\\[\n\r]){1,200}/", re.S)
-# What comes before a regex literal; after a name, number or closing bracket, "/" divides.
 JS_BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?;+*%~^-]|=>|\b(?:return|typeof|case))\s*\Z")
 
 
@@ -320,7 +309,6 @@ def plain_js(text: str) -> str:
 KS001_MESSAGE = "fast hash ({algo}) applied to a password; use Argon2id, scrypt or bcrypt"
 
 JS_HASH = "md5|sha1|sha224|sha256|sha384|sha512|sha3-256|sha3-512|ripemd160"
-# Each pattern ends at the "(" whose arguments are checked for a password.
 JS_PATTERNS = (
     # crypto.createHash('sha256').update(password)
     re.compile(r"createHash\(\s*['\"`](" + JS_HASH + r")['\"`]\s*\)\s*\.update\s*\(", re.I),
@@ -366,14 +354,12 @@ CREATE_CIPHER_MESSAGE = (
     "use crypto.createCipheriv with a scrypt key and a random IV"
 )
 
-# Start of an OpenSSL, node-forge or crypto-js cipher name -> (name in the report, broken?).
 WEAK_CIPHERS = {
     "3des": ("3DES", False), "des-ede": ("3DES", False), "des3": ("3DES", False), "tripledes": ("3DES", False),
     "des": ("DES", True), "rc4": ("RC4", True), "rc2": ("RC2", True), "bf": ("Blowfish", False),
     "blowfish": ("Blowfish", False), "cast": ("CAST5", False), "idea": ("IDEA", False),
 }
 
-# Matched against plain_js() output, where the punctuation in a string is a space.
 MODE = r"(?: (?:ecb|cbc|cfb\d?|ofb))"
 CIPHER_NAME = re.compile(
     rf"(['\"])((?:aes|aria|camellia|sm4)(?: \d+)? ecb|(?:3des|des(?: ede3?)?|des3){MODE}?|des ede3? cfb[18]"
@@ -381,11 +367,9 @@ CIPHER_NAME = re.compile(
     re.I,
 )
 USES_CIPHER_NAMES = re.compile(r"\bcreate(?:De)?[cC]ipher(?:iv)?\b")
-# crypto.createCipher(name, password); node-forge's cipher.createCipher takes a real key.
 CREATE_CIPHER = re.compile(r"(?<![\w$])(create(?:Cipher|Decipher))\s*\(")
 CRYPTO_JS = re.compile(r"(?<![\w$])(?:(DES|TripleDES|RC4|RC4Drop|Blowfish)\s*\.\s*(?:encrypt|decrypt)\s*\(|mode\.ECB\b)")
 FORGE_BEFORE = re.compile(r"\bcipher\s*\.\s*\Z")
-# const BLOCKED = ['rc4', 'des'] or new Set([...]): ciphers the code refuses.
 REFUSED_BEFORE = re.compile(
     r"(?:deny|denied|block(?:ed|list)|black_?list|forbid|disallow|banned|reject|insecure|unsafe|weak)\w*"
     r"\s*(?::[^=]*)?=\s*(?:new\s+Set\s*\(\s*)?\[[^\]]*\Z",

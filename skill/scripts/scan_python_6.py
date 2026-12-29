@@ -30,22 +30,18 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
-# Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
 
-# Bytes read to decide whether a file is binary.
 BINARY_SNIFF_BYTES = 8192
 
-# Dependency, build and cache folders: not the project's own code.
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__",
     ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
     "dist", "build", ".next", "vendor",
 })
 
-# File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
     **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
@@ -72,10 +68,8 @@ class ScanResult:
     skipped: list = field(default_factory=list)
 
 
-# Every @rule, in ID order. A rule takes (path, language, text) and yields Findings.
 RULES: list = []
 
-# Longest snippet shown in a report; longer lines are cut.
 MAX_SNIPPET = 120
 
 
@@ -101,10 +95,8 @@ def snippet_at(lines: list, line: int) -> str:
     return stripped
 
 
-# Language -> function returning why a file cannot be analysed, or "".
 SOURCE_CHECKS: dict = {}
 
-# Set at the end of each generated script; other languages are left to other scripts.
 SCRIPT_NAME = "keysmith"
 ACTIVE_LANGUAGES = frozenset(LANGUAGES.values())
 
@@ -161,11 +153,11 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except RecursionError:
+            except Exception as error:  # one odd file must never cost the user the whole report
                 rule_id = getattr(check, "rule_id", "a rule")
-                result.skipped.append(
-                    {"path": name, "reason": f"{rule_id}: code too deeply nested to analyse"}
-                )
+                deep = isinstance(error, RecursionError)
+                why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
+                result.skipped.append({"path": name, "reason": f"{rule_id}: {why}"})
     result.findings.sort(key=lambda f: (f.path, f.line, f.rule))
     return result
 
@@ -278,7 +270,6 @@ TEST_FILE = re.compile(
 
 # ---- src/compared_names.py ----
 
-# token alone is too common (parsers, language models), so it needs one of these beside it.
 TOKEN_KINDS = frozenset(
     "access admin api app auth authentication bearer bot confirmation cron csrf deploy github hub internal invite "
     "login magic master refresh reset secret security service session slack telegram unsubscribe verification verify "
@@ -287,7 +278,6 @@ TOKEN_KINDS = frozenset(
 KEY_KINDS = frozenset(
     "activation admin api auth hmac internal license master secret service webhook".split()
 )
-# About a secret, or one of two versions of it: prev_token != next_token looks for a change.
 NOT_THE_SECRET = frozenset(
     "alg algorithm arn bos class code confirm confirmed count current enum eos error expires expiry expiration field "
     "file fingerprint format generate has header idx index internals invalid is kind label last len length level "
@@ -316,7 +306,6 @@ UNSAFE = (  # {} is the operator
     "use hmac.compare_digest()"
 )
 MAKES_MAC = re.compile(r"hmac\.(?:new|digest|HMAC)")
-# value.method() is still the same secret in another form
 SAME_VALUE = frozenset(
     "decode digest encode finalize hex hexdigest lower removeprefix replace rstrip strip upper".split()
 )

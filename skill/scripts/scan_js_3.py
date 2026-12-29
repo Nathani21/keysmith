@@ -28,22 +28,18 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
-# Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
 
-# Bytes read to decide whether a file is binary.
 BINARY_SNIFF_BYTES = 8192
 
-# Dependency, build and cache folders: not the project's own code.
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__",
     ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
     "dist", "build", ".next", "vendor",
 })
 
-# File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
     **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
@@ -70,10 +66,8 @@ class ScanResult:
     skipped: list = field(default_factory=list)
 
 
-# Every @rule, in ID order. A rule takes (path, language, text) and yields Findings.
 RULES: list = []
 
-# Longest snippet shown in a report; longer lines are cut.
 MAX_SNIPPET = 120
 
 
@@ -99,10 +93,8 @@ def snippet_at(lines: list, line: int) -> str:
     return stripped
 
 
-# Language -> function returning why a file cannot be analysed, or "".
 SOURCE_CHECKS: dict = {}
 
-# Set at the end of each generated script; other languages are left to other scripts.
 SCRIPT_NAME = "keysmith"
 ACTIVE_LANGUAGES = frozenset(LANGUAGES.values())
 
@@ -159,11 +151,11 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except RecursionError:
+            except Exception as error:  # one odd file must never cost the user the whole report
                 rule_id = getattr(check, "rule_id", "a rule")
-                result.skipped.append(
-                    {"path": name, "reason": f"{rule_id}: code too deeply nested to analyse"}
-                )
+                deep = isinstance(error, RecursionError)
+                why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
+                result.skipped.append({"path": name, "reason": f"{rule_id}: {why}"})
     result.findings.sort(key=lambda f: (f.path, f.line, f.rule))
     return result
 
@@ -221,7 +213,6 @@ def name_parts(identifier: str) -> list:
 
 # ---- src/js_helpers.py ----
 
-# Longest argument list read after a JS hash call, in characters.
 MAX_JS_ARGS = 2000
 
 
@@ -256,7 +247,6 @@ def line_of(starts: list, offset: int) -> int:
 JS_TEMPLATE = re.compile(r"\\.|`|\$\{", re.S)
 JS_SKIP = re.compile(r"//[^\n\r]*|/\*.*?(?:\*/|\Z)|'(?:\\.|[^'\\\n\r])*'?|\"(?:\\.|[^\"\\\n\r])*\"?|`|[{}]"
     r"|/(?:\\.|\[(?:\\.|[^\]\\\n\r]){0,200}\]|[^/\\\[\n\r]){1,200}/", re.S)
-# What comes before a regex literal; after a name, number or closing bracket, "/" divides.
 JS_BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?;+*%~^-]|=>|\b(?:return|typeof|case))\s*\Z")
 
 
@@ -308,7 +298,6 @@ REUSED_IV = "this IV or nonce is made once and used for every message; make it i
 
 USES_CIPHERS = re.compile(r"create(?:C|Dec)ipheriv|\bsubtle\b|CryptoJS|crypto\Wjs|\bforge\b|\bsecretbox\b")
 
-# Matched against plain_js() output, where the punctuation in a string is a space.
 TEXT = r"(?:'[\w ]+'|\"[\w ]+\")"
 NUMBERS = r"\[[\s\dxa-fA-F,]*\]"
 FIXED_VALUE = (
@@ -322,16 +311,13 @@ FIXED_VALUE = (
 KEY_VALUE = r"(?:Buffer\.from\(\s*)?([\w$.]+)\s*\.\s*(?:slice|subarray|substring|substr)\([^()]*\)(?:\s*,[^()]*)?\s*\)?"
 RANDOM_VALUE = r"(?:[\w$]+\s*\.\s*)*(?:randomBytes\([^()]*\)|getRandomValues\([^()]*\([^()]*\)\s*\)|WordArray\.random\([^()]*\))"
 END = r"(?=[ \t]*(?:[;,)}\]\r\n]|as\b|\Z))"
-# iv = value, iv: value, const iv: Buffer = value
 STORED = re.compile(
     r"(?<![\w$])([\w$]+)['\"]?\s*(?P<sign>:\s*[\w$.<>|\[\] ]{1,60}=|[:=])\s*"
     rf"(?:(?P<fixed>{FIXED_VALUE})|(?P<key>{KEY_VALUE})|(?P<random>{RANDOM_VALUE}))" + END,
     re.I,
 )
 ARGUMENT = re.compile(rf"\s*(?:(?P<fixed>{FIXED_VALUE})|(?P<key>{KEY_VALUE}|[\w$.]+))\s*\Z", re.I)
-# Characters read of one call, and searched per file, so hostile files stay fast.
 MAX_CALL, MAX_SEARCHED = 500, 30_000_000
-# (a, b) { or => {, but not if (...) {; and data => value, up to the end of the statement.
 FUNCTION_HEADER = re.compile(r"(?:=>|\)\s*(?::[^={}()]*)?)\s*\Z")
 CONTROL_HEADER = re.compile(r"\b(?:if|for|while|switch|catch|with)\s*\((?:[^()]|\([^()]*\))*\)\s*\Z")
 ARROW_VALUE = re.compile(r"=>[ \t]*(?!\s*\{)(?:[^;\n]|\n(?=[\s.)}\]]))+")

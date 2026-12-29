@@ -28,22 +28,18 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
-# Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
 
-# Bytes read to decide whether a file is binary.
 BINARY_SNIFF_BYTES = 8192
 
-# Dependency, build and cache folders: not the project's own code.
 SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env", "__pycache__",
     ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "site-packages",
     "dist", "build", ".next", "vendor",
 })
 
-# File extension (lowercase) -> language name used by the rules.
 LANGUAGES = {
     ".py": "python",
     **dict.fromkeys((".js", ".mjs", ".cjs", ".jsx"), "javascript"),
@@ -70,10 +66,8 @@ class ScanResult:
     skipped: list = field(default_factory=list)
 
 
-# Every @rule, in ID order. A rule takes (path, language, text) and yields Findings.
 RULES: list = []
 
-# Longest snippet shown in a report; longer lines are cut.
 MAX_SNIPPET = 120
 
 
@@ -99,10 +93,8 @@ def snippet_at(lines: list, line: int) -> str:
     return stripped
 
 
-# Language -> function returning why a file cannot be analysed, or "".
 SOURCE_CHECKS: dict = {}
 
-# Set at the end of each generated script; other languages are left to other scripts.
 SCRIPT_NAME = "keysmith"
 ACTIVE_LANGUAGES = frozenset(LANGUAGES.values())
 
@@ -159,11 +151,11 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except RecursionError:
+            except Exception as error:  # one odd file must never cost the user the whole report
                 rule_id = getattr(check, "rule_id", "a rule")
-                result.skipped.append(
-                    {"path": name, "reason": f"{rule_id}: code too deeply nested to analyse"}
-                )
+                deep = isinstance(error, RecursionError)
+                why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
+                result.skipped.append({"path": name, "reason": f"{rule_id}: {why}"})
     result.findings.sort(key=lambda f: (f.path, f.line, f.rule))
     return result
 
@@ -224,7 +216,6 @@ def name_parts(identifier: str) -> list:
 JS_TEMPLATE = re.compile(r"\\.|`|\$\{", re.S)
 JS_SKIP = re.compile(r"//[^\n\r]*|/\*.*?(?:\*/|\Z)|'(?:\\.|[^'\\\n\r])*'?|\"(?:\\.|[^\"\\\n\r])*\"?|`|[{}]"
     r"|/(?:\\.|\[(?:\\.|[^\]\\\n\r]){0,200}\]|[^/\\\[\n\r]){1,200}/", re.S)
-# What comes before a regex literal; after a name, number or closing bracket, "/" divides.
 JS_BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?;+*%~^-]|=>|\b(?:return|typeof|case))\s*\Z")
 
 
@@ -280,7 +271,6 @@ TEST_FILE = re.compile(
 
 IN_CODE = " is written in the code; move it out of the code and replace it, because everyone who reads the code has it"
 
-# your-api-key, example_key, <password>, {password}, ${TOKEN}; not Flavour2024x, Pa$$w0rd or $ecret9
 PLACEHOLDER = re.compile(
     r"(?<![A-Za-z0-9])(?:example|placeholder|dummy|fake|sample|redacted|insert|replace|todo|your)|xxx|\*\*\*|\.\.\."
     r"|123456789|abcdef|not[-_ ]?(?:needed|used|set|real|required)|^(?:none|null|undefined|empty|test)$"
@@ -333,7 +323,6 @@ KEY_KINDS = frozenset("""
 api secret private encryption encrypt signing sign jwt aes hmac auth master crypto cipher session access account
 license fernet
 """.split())
-# About a secret, or public.
 ABOUT_A_SECRET = frozenset("""
 url uri endpoint host path file dir folder name names field header label text title message msg error err hint
 help placeholder prompt description type kind format prefix suffix pattern regex regexp re rule id ids public
@@ -372,24 +361,18 @@ STORED = "a password, key or token" + IN_CODE
 USED = "the key given to this function" + IN_CODE
 DEFAULT = "without this setting, the app runs with a secret written in the code; stop with an error instead"
 
-# Matched against plain_js() output, where a backtick is a quote.
-# name = "...", name: "...", "name": "...", config["name"] = "...", name: string = "...", name === "..."
 NAMED_VALUE = re.compile(
     r"(?<![\w$])([\w$]+)(?:['\"]\]?)?\s*(?::\s*[\w$.<>|\[\] ]{1,60}=(?!=)|[!=]==?|=|:)\s*(?=['\"])"
 )
-# process.env.NAME || "...", import.meta.env.NAME ?? "..."
 SETTING_DEFAULT = re.compile(r"\benv\s*(?:\.\s*|\[\s*['\"])([\w$]+)(?:['\"]\s*\])?\s*(?:\|\||\?\?)\s*(?=['\"])")
-# The key is the second argument, or the first one of cookieParser().
 KEY_CALL = re.compile(
     r"\b(?:(?:jwt|jsonwebtoken)\s*\.\s*(?:sign|verify)|create(?:Hmac|(?:C|Dec)ipher(?:iv)?)"
     r"|CryptoJS\s*\.\s*(?:\w+\s*\.\s*(?:en|de)crypt|Hmac\w+)|(cookieParser))\s*\("
 )
 SESSION_SECRET = re.compile(r"\b(?:session|expressSession)\s*\(\s*\{[^;]{0,400}?\bsecret\s*:\s*\[?\s*(?=['\"])")
-# jose: .sign(new TextEncoder().encode("...")), const secret = new TextEncoder().encode("...")
 ENCODED_KEY = re.compile(
     r"(?:\.\s*sign\(|(?:secret|key)\w{0,40}\s*=|jwtVerify\([^,()]*,)\s*new\s+TextEncoder\(\s*\)\s*\.\s*encode\(\s*(?=['\"])", re.I
 )
-# "..." or Buffer.from("...") or name, as a whole argument
 KEY_VALUE = re.compile(
     r"\s*(?:(?:Buffer\s*\.\s*from|[\w$.]+\s*\.\s*parse)\(\s*)?"
     r"(?:(?=['\"])|([A-Za-z_$][\w$]*)\s*(?:[,)]|\Z))"

@@ -65,6 +65,8 @@ def test_script_parses_as_python_3_9(script):
         ("scan_secrets.py", "KS005", "app.js", "const k = 'AKIA" + "QWERTYUIOP234567';\n"),
         ("scan_python_6.py", "KS006", "app.py", "ok = api_key == API_KEY\n"),
         ("scan_js_5.py", "KS006", "app.js", "const ok = apiKey === API_KEY;\n"),
+        ("scan_python_7.py", "KS007", "app.py", "import bcrypt\ns = bcrypt.gensalt(4)\n"),
+        ("scan_js_6.py", "KS007", "app.js", "const s = bcrypt.genSaltSync(4);\n"),
         ("scan_js_3.py", "KS004", "crypt.js", "const c = createCipheriv(a, k, Buffer.alloc(16));\n"),
         ("scan_js.py", "KS003", "crypt.js", "const c = createCipheriv('rc4', key, '');\n"),
         ("scan_js.py", "KS001", "auth.js", "const h = md5(password);\n"),
@@ -107,17 +109,17 @@ def test_build_rejects_clashing_names(tmp_path, monkeypatch):
         build.check_unique_names("scan_x.py", ["one", "two"])
 
 
-def test_build_drops_docstrings_and_src_imports_but_keeps_comments(tmp_path, monkeypatch):
+def test_build_drops_docstrings_src_imports_and_top_level_comments(tmp_path, monkeypatch):
     (tmp_path / "core.py").write_text("X = 1\n", encoding="utf-8")
     (tmp_path / "mod.py").write_text(
-        '"""Module docstring."""\n\nimport re\nfrom core import X\n\n# a comment\nY = X\n',
+        '"""Module docstring."""\n\nimport re\nfrom core import X\n\n# a comment\nY = X  # why\nT = """\n# text\n"""\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(build, "SRC", tmp_path)
     plain, froms, body = build.split_module("mod")
     assert plain == {"import re"}
     assert froms == {}
-    assert body == "# a comment\nY = X"
+    assert body == 'Y = X  # why\nT = """\n# text\n"""'
 
 
 def test_build_drops_function_docstrings_but_keeps_the_code(tmp_path, monkeypatch):

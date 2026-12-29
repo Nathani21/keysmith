@@ -33,11 +33,13 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
    python3 '<this-skill-folder>/scripts/scan_python_4.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_5.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_python_6.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_python_7.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_2.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_3.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_4.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_5.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_js_6.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_secrets.py' '<folder-to-audit>' --format json
    ```
 
@@ -52,7 +54,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 
    Exit codes, per script: `0` finished with no findings, `1` finished with findings, `2` could not run (read the message on stderr).
 
-   What is not scanned: the `skipped` list in the output names files over 1 MB, binary files and `.py` files that are not valid Python 3 (review those by hand). Dependency and build folders (`node_modules`, virtual environments, `vendor`, `dist`, `build`, caches) found *inside* the audited folder, and symbolic links inside it, are excluded silently and never appear in that list. The folder you pass is always scanned, even if it is one of those names (auditing `node_modules` directly works). If the path you pass is itself a symbolic link: a linked folder is scanned; a linked file is scanned only when the link's own name ends in a supported extension (`.py`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`). Say all of this in the report.
+   What is not scanned: the `skipped` list in the output names files over 1 MB, binary files and `.py` files that are not valid Python 3 (review those by hand). A reason that starts with a rule ID (`KS007: check failed`) means that only that rule could not check the file: do that rule's review of the file by hand. Dependency and build folders (`node_modules`, virtual environments, `vendor`, `dist`, `build`, caches) found *inside* the audited folder, and symbolic links inside it, are excluded silently and never appear in that list. The folder you pass is always scanned, even if it is one of those names (auditing `node_modules` directly works). If the path you pass is itself a symbolic link: a linked folder is scanned; a linked file is scanned only when the link's own name ends in a supported extension (`.py`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`). Say all of this in the report.
 
 3. **Manual review.** The scanner does not cover every mistake yet (see the **Scanner** column below). For every row marked *manual*, search the code yourself. For rows marked *scanner*, read the "misses" section of `references/<ID>.md` and search for those forms too. Useful starting points:
    - Python: `hashlib`, `hmac`, `secrets`, `random`, `cryptography`, `Crypto`/`Cryptodome`, `jwt`, `ssl`, `verify=`
@@ -91,7 +93,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 | KS004 | Static or reused IV/nonce | constant, all-zero or key-derived IVs; one nonce reused with the same key | a fresh random nonce per message, stored next to the ciphertext | scanner |
 | KS005 | Hardcoded keys and secrets | keys, API secrets or passwords written in source code | environment variables or a secret manager, **and** rotate the exposed key | scanner |
 | KS006 | Timing-unsafe comparison | `==` or `===` on HMACs, tokens, signatures or hashes | `hmac.compare_digest` (Python); `crypto.timingSafeEqual` (Node) | scanner |
-| KS007 | Weak key-derivation settings | PBKDF2 with low iteration counts, short or fixed salts, low scrypt cost | the current values in the OWASP Password Storage Cheat Sheet; random salt of 16+ bytes | manual |
+| KS007 | Weak key-derivation settings | PBKDF2 with low iteration counts, short or fixed salts, low scrypt, bcrypt or Argon2 cost | the current values in the OWASP Password Storage Cheat Sheet; random salt of 16+ bytes | scanner |
 | KS008 | TLS verification disabled | `verify=False`, `CERT_NONE`, `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0` | keep verification on; trust an internal CA through a CA bundle | manual |
 | KS009 | JWT misuse | `alg: none` accepted, decoding without verifying, algorithms not pinned, short HMAC secrets | verify with a pinned algorithm list and a strong secret or an asymmetric key | manual |
 | KS010 | Weak RSA | keys under 2048 bits; PKCS#1 v1.5 padding for encryption | 3072-bit keys (2048 at minimum); OAEP for encryption, PSS for signatures | manual |
