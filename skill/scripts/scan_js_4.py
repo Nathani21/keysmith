@@ -28,7 +28,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -369,7 +369,7 @@ KEY_CALL = re.compile(
     r"\b(?:(?:jwt|jsonwebtoken)\s*\.\s*(?:sign|verify)|create(?:Hmac|(?:C|Dec)ipher(?:iv)?)"
     r"|CryptoJS\s*\.\s*(?:\w+\s*\.\s*(?:en|de)crypt|Hmac\w+)|(cookieParser))\s*\("
 )
-SESSION_SECRET = re.compile(r"\b(?:session|expressSession)\s*\(\s*\{[^;]{0,400}?\bsecret\s*:\s*\[?\s*(?=['\"])")
+SESSION_SECRET = re.compile(r"\b(?:session|expressSession)\s*\(\s*\{[^;]{0,400}?\bsecret\s*:\s*(?:\[\s*)?(?=['\"])")
 ENCODED_KEY = re.compile(
     r"(?:\.\s*sign\(|(?:secret|key)\w{0,40}\s*=|jwtVerify\([^,()]*,)\s*new\s+TextEncoder\(\s*\)\s*\.\s*encode\(\s*(?=['\"])", re.I
 )

@@ -1,0 +1,92 @@
+"""KS010 for JavaScript and TypeScript: short RSA keys, old encryption padding, SHA-1 or MD5 signatures."""
+
+import bisect
+import re
+from typing import Iterator
+
+from core import Finding, line_index, rule, snippet_at
+from js_mask import plain_js
+from js_values import Reader
+from rsa_problems import NO_PADDING, OLD_PADDING, OLD_SIGNATURE, key_problem
+from skipped_paths import TEST_FILE
+
+# In plain_js() output the "-" in a string is a space, hence \W.
+# Node and Web Crypto; JSEncrypt
+SIZE = re.compile(r"(?<![\w$])(?:modulusLength|default_key_size)['\"]?\s*(?:\]\s*)?[:=](?!=)\s*")
+# node-forge and node-rsa: generateKeyPair(1024), generateKeyPair({ bits: 1024 }), new NodeRSA({ b: 1024 })
+MAKE = re.compile(r"(?:\.\s*(?:generateKeyPair|createKeyPairGenerationState)|\bnew\s+NodeRSA)\s*\(")
+NODE_CIPHER = re.compile(r"(?<![\w$])(?:publicEncrypt|privateDecrypt)\s*\(")
+CIPHER = re.compile(r"(?<![\w$])([\w$]+)\s*(?:[?!]\s*)?\.\s*(?:encrypt|decrypt)\s*\(")
+JSENCRYPT = re.compile(r"(?<![\w$])([\w$]+)\s*(?::[^=;,(){}]{0,60})?=\s*new\s+JSEncrypt\b")
+NODE_RSA_OLD = re.compile(r"\bencryptionScheme['\"]?\s*[:=]\s*(?:\{\s*scheme\s*:\s*)?['\"]pkcs1['\"]")
+OLD_HASH = re.compile(r"['\"](?:RSA\W)?(?:SHA\W?1|MD5)(?:WithRSAEncryption)?['\"]", re.I)
+SIGN = re.compile(r"(?<![\w$])(?:create(Sign|Verify)|crypto\s*\.\s*(sign|verify))\s*\(")
+WEB_SIGN = re.compile(
+    r"['\"](?:RSASSA\WPKCS1\Wv1_5|RSA\WPSS)['\"][^{}]{0,200}?\bhash['\"]?\s*:\s*(?:\{\s*name\s*:\s*)?['\"]SHA\W1['\"]", re.I
+)
+RANK = ("high", "medium", "low")
+
+
+def _size(read: Reader, text: str) -> int:
+    """1024, "1024" or a name for one; None if it is not known."""
+    return read.number(read.follow(text).strip("'\""))
+
+
+def _make_problem(read: Reader, start: int) -> list:
+    first = (read.pieces(start) or [""])[0]
+    options = read.options(first)
+    return key_problem(_size(read, first if options is None else options.get("bits") or options.get("b") or ""))
+
+
+def _node_problem(read: Reader, start: int) -> list:
+    """publicEncrypt({ key, padding }, data). Without a padding, Node uses OAEP."""
+    options = read.options((read.pieces(start) or [""])[0]) or {}
+    padding = options.get("padding", "")
+    padding = (read.follow(padding) or padding).rpartition(".")[2].strip()
+    if padding == "RSA_NO_PADDING":
+        return [("high", NO_PADDING)]
+    return [("medium", OLD_PADDING)] if padding == "RSA_PKCS1_PADDING" else []
+
+
+def _cipher_problem(read: Reader, match: re.Match, old: set, forge: bool) -> list:
+    """key.encrypt(data, scheme) in node-forge, and JSEncrypt's encrypt(data)."""
+    arguments = read.pieces(match.end())
+    if len(arguments) > 1:
+        scheme = read.follow(arguments[1]).strip("'\"").upper()
+        return [("medium", OLD_PADDING)] if re.fullmatch(r"RSAES\WPKCS1\WV1_5", scheme) else []
+    # both use PKCS#1 v1.5 when no scheme is given
+    is_old = match.group(1) in old or forge and re.search(r"(?:pub|priv)\w*key$", match.group(1), re.I)
+    return [("medium", OLD_PADDING)] if arguments and arguments[0] and is_old else []
+
+
+@rule("KS010")
+def ks010_weak_rsa(name: str, language: str, text: str) -> Iterator[Finding]:
+    """RSA keys under 2048 bits, PKCS#1 v1.5 encryption, SHA-1 or MD5 signatures (JS/TS)."""
+    if language not in ("javascript", "typescript") or TEST_FILE.search(name):
+        return
+    if not re.search(r"rsa|modulusLength|JSEncrypt|publicEncrypt|privateDecrypt|encryptionScheme|sign|verify|forge", text, re.I):
+        return
+    code = plain_js(text)
+    read, forge = Reader(code), "forge" in code
+    old = {match.group(1) for match in JSENCRYPT.finditer(code)}
+    found = []  # (offset, [(severity, message)])
+    for match in SIZE.finditer(code):
+        found.append((match.start(), key_problem(_size(read, (read.pieces(match.end(), one_value=True) or [""])[0]))))
+    found += [(match.start(), _make_problem(read, match.end())) for match in MAKE.finditer(code)]
+    found += [(match.start(), _node_problem(read, match.end())) for match in NODE_CIPHER.finditer(code)]
+    found += [(match.start(), [("medium", OLD_PADDING)]) for match in NODE_RSA_OLD.finditer(code)]
+    if old or forge:
+        found += [(match.start(), _cipher_problem(read, match, old, forge)) for match in CIPHER.finditer(code)]
+    for match in SIGN.finditer(code):
+        if OLD_HASH.fullmatch(read.follow((read.pieces(match.end()) or [""])[0])):
+            checks = (match.group(1) or match.group(2)).lower() == "verify"
+            found.append((match.start(), [("low" if checks else "medium", OLD_SIGNATURE)]))
+    found += [(match.start(), [("medium", OLD_SIGNATURE)]) for match in WEB_SIGN.finditer(code)]
+    lines, starts = line_index(text)
+    by_line = {}
+    for offset, problems in found:
+        for severity, message in problems:
+            by_line.setdefault(bisect.bisect_right(starts, offset), []).append((RANK.index(severity), message))
+    for line, problems in sorted(by_line.items()):
+        rank, message = min(problems)
+        yield Finding("KS010", RANK[rank], name, line, message, snippet_at(lines, line))

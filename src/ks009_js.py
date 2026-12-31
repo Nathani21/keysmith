@@ -22,7 +22,7 @@ IMPORT = re.compile(r"(?:\bfrom\s*|=\s*(?:await\s+)?(?:require|import)\s*\(\s*)(
 CLAUSE = re.compile(r"(?:\b(?:import|const|let|var)\s|,)([^;'\"=()]*)\Z")  # what stands before it
 ALGORITHMS = re.compile(r"\balgorithms?['\"]?\s*:\s*(\[[^\[\]]{0,300}(?:\[[^\[\]]{0,60}\][^\[\]]{0,300})?\]|['\"][\w ]{0,20}['\"]|[\w$]+)")
 NAMES = re.compile(r"['\"]([A-Za-z]{2,5}\d{0,3}[A-Z]?)['\"]")
-FROM_TOKEN = re.compile(r"header\w{0,20}\s*(?:\(\s*[\w$.]{1,60}\s*\))?\s*[?!]?\s*(?:\.\s*)?(?:alg\b|\[\s*['\"]alg['\"])", re.I)
+FROM_TOKEN = re.compile(r"header\w{0,20}\s*(?:\(\s*[\w$.]{1,60}\s*\)\s*)?(?:[?!]\s*)?(?:\.\s*)?(?:alg\b|\[\s*['\"]alg['\"])", re.I)
 TAKEN_ALG = re.compile(r"\{[^{}]{0,200}\balg\b[^{}]{0,200}\}\s*=\s*[^;\n]{0,100}header", re.I)  # const { alg } = x.header
 IGNORES_EXPIRY = re.compile(r"(?<![\w$.])ignoreExpiration['\"]?\s*:\s*(?:true|!0)\b")
 UNPACKED = re.compile(r"\{([^{}]{0,300})\}\s*=\s*([\w$]+)")  # const { sign, verify } = jwt
@@ -73,12 +73,12 @@ def _sign_problem(read: Reader, start: int) -> list:
 
 def _jose_problem(read: Reader, match: re.Match) -> list:
     """new SignJWT(claims)...sign(key) without an expiry."""
-    chain = read.code[match.start() : match.start() + 1500]
-    end = re.search(r"\.\s*sign\s*\(", chain)
-    if not end or "setExpirationTime" in chain[: end.start()]:
-        return []
+    chain = read.code[match.end() : match.end() + 1500]
+    end = re.search(r"\.\s*sign\s*\(|;|\bSignJWT\b", chain)  # not the next statement's
     arguments = read.pieces(match.end())
-    claims = read.options(_bare(arguments[0])) if arguments and arguments[0] else {}
+    if not end or end.group()[0] != "." or "setExpirationTime" in chain[: end.start()] or not arguments:
+        return []
+    claims = read.options(_bare(arguments[0])) if arguments[0] else {}
     if claims is None or "exp" in claims:
         return []
     return [("medium", NEVER_EXPIRES.format("setExpirationTime()"))]
@@ -98,7 +98,7 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
     calls = [
         (match, match.group(1) or functions[match.group(2)])
         for match in re.finditer(
-            rf"(?<![\w$.])(?:(?:{called})\s*\.\s*([\w$]+)|({alone}))\s*(?:<[^<>()]{{0,80}}>\s*)?(?:(?:\.\s*(?:call|apply)\s*)?\(|\.)", code
+            rf"(?<![\w$.])(?:(?:{called})\s*\.\s*([\w$]+)|({alone}))\s*(?:<[^<>()]{{0,80}}>\s*)?(?:(?:\.\s*(call|apply)\s*)?\(|\.)", code
         )
     ]
     own = {match.group(1) or match.group(2) for match in DECLARED.finditer(code)}
@@ -129,7 +129,7 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
             problems = [("high", UNSIGNED)]
         elif not match.group().endswith("("):
             continue
-        elif function == "sign":
+        elif function == "sign" and not match.group(3):
             problems = _sign_problem(read, match.end())
         elif function == "SignJWT":
             problems = _jose_problem(read, match)

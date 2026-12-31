@@ -29,7 +29,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -383,10 +383,13 @@ def _algorithm_problem(node: ast.AST, names: dict, constants: dict) -> tuple:
     return ("medium", MIXED) if len(families) == 2 else None
 
 
-def _decode_problem(call: ast.Call, called: str, names: dict, constants: dict) -> tuple:
-    options = _argument(call, 3, "options")
+def _decode_problem(call: ast.Call, called: str, changed: set, names: dict, constants: dict) -> tuple:
+    jws = called == "jose.jws.verify"  # its fourth argument is verify, not options
+    options = _argument(call, 99 if jws else 3, "options")
     settings = {} if options is None else _entries(options, constants)
-    if _is_off(_argument(call, 99, "verify"), constants) or settings and _is_off(
+    if _last_name(options) in changed:
+        settings = None
+    if _is_off(_argument(call, 3 if jws else 99, "verify"), constants) or settings and _is_off(
         settings.get("verify_signature"), constants
     ):
         return "high", NOT_CHECKED
@@ -433,7 +436,7 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
         called = full_name(node.func, names) if isinstance(node, ast.Call) else ""
         problem = None
         if DECODE.fullmatch(called):
-            problem = _decode_problem(node, called, names, constants)
+            problem = _decode_problem(node, called, changed, names, constants)
             verified = verified or not problem or problem[1] != NOT_CHECKED
         elif ENCODE.fullmatch(called):
             problem = _encode_problem(node, changed, constants)

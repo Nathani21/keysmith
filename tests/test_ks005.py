@@ -279,3 +279,10 @@ def test_this_file_has_no_whole_key():
     """GitHub's push protection would stop the push."""
     source = Path(__file__).read_text(encoding="utf-8")
     assert not [what for _, what, pattern in anywhere.KNOWN_KEYS if re.search(pattern, source)]
+
+
+@pytest.mark.parametrize("start", ["session({ secret:", "session({ secret: ["])
+def test_js_long_spaces_before_a_secret_stay_fast(start):
+    started = time.perf_counter()
+    list(js.ks005_hardcoded_secret("a.js", "javascript", start + " " * 300_000))
+    assert time.perf_counter() - started < MAX_SECONDS

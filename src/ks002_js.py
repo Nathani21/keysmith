@@ -21,7 +21,7 @@ JS_TARGET = re.compile(
     r"([\w$]+)\s*(?::[^=;,(){}?]+)?(?:[+]|\|\||\?\?)?=(?![=>])|(?:^|[{,(])\s*['\"]?([\w$]+)['\"]?\s*:(?!:)"
 )
 JS_FUNCTION = re.compile(
-    r"\bfunction\b\s*\*?\s*([\w$]+)"
+    r"\bfunction\b\s*(?:\*\s*)?([\w$]+)"
     r"|([\w$]+)['\"]?\s*(?::[^=(]*)?[=:]\s*(?:async\b\s*)?(?:function\b[^(]*|[^=;(]*=>)\s*$"
     r"|^\s*(?:(?:static|async|public|private|protected|export|default|override|get)\s+)*[*#]?([\w$]+)\s*(?::[^=]*)?$"
 )

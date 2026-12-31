@@ -44,6 +44,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
    python3 '<this-skill-folder>/scripts/scan_js_6.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_7.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_js_8.py' '<folder-to-audit>' --format json
+   python3 '<this-skill-folder>/scripts/scan_js_9.py' '<folder-to-audit>' --format json
    python3 '<this-skill-folder>/scripts/scan_secrets.py' '<folder-to-audit>' --format json
    ```
 
@@ -100,7 +101,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 | KS007 | Weak key-derivation settings | PBKDF2 with low iteration counts, short or fixed salts, low scrypt, bcrypt or Argon2 cost | the current values in the OWASP Password Storage Cheat Sheet; random salt of 16+ bytes | scanner |
 | KS008 | TLS verification disabled | `verify=False`, `CERT_NONE`, `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `starttls()` without a context | keep verification on; trust an internal CA through a CA bundle | scanner |
 | KS009 | JWT misuse | `alg: none` accepted, decoding without verifying, algorithms not pinned, tokens that never expire | verify with one pinned algorithm and an expiry; a strong secret (KS005) or an asymmetric key | scanner |
-| KS010 | Weak RSA | keys under 2048 bits; PKCS#1 v1.5 padding for encryption | 3072-bit keys (2048 at minimum); OAEP for encryption, PSS for signatures | manual |
+| KS010 | Weak RSA and signatures | keys under 2048 bits; PKCS#1 v1.5 padding for encryption; signatures over SHA-1 or MD5 | 3072-bit keys (2048 at minimum); OAEP for encryption; SHA-256 with PSS for signatures | scanner |
 
 ## Severity
 
