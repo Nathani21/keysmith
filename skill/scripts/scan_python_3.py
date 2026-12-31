@@ -29,7 +29,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -252,6 +252,73 @@ def full_name(node: ast.AST, names: dict) -> str:
     return ".".join([names[node.id], *reversed(parts)])
 
 
+# ---- src/python_values.py ----
+
+def constants_in(tree: ast.Module) -> dict:
+    values, owners, known = {}, {}, set()
+
+    def give(name, value):
+        values[name] = None if name in values else value
+
+    def give_target(target, value):
+        known.add(id(target))
+        path, owner = ast.unparse(target), owners.get(id(target))
+        give(f"{owner}.{path}" if owner else values.get(id(target)) or path, value)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):  # names in a class body belong to the class
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Attribute) and getattr(inner.value, "id", "") in ("self", "cls"):
+                    values[id(inner)] = f"{node.name}.{inner.attr}"
+            for statement in node.body:
+                if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                    for target in getattr(statement, "targets", None) or [statement.target]:
+                        owners[id(target)] = node.name
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for target in getattr(node, "targets", None) or [node.target]:
+                if isinstance(target, (ast.Name, ast.Attribute)):
+                    give_target(target, node.value)
+        elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store) and id(node) not in known:
+            give_target(node, None)  # a loop, "a, b = ...", "a += 1", "with ... as a"
+        elif isinstance(node, ast.arguments):
+            names = [arg.arg for arg in [*node.posonlyargs, *node.args]]
+            defaults = [None] * (len(names) - len(node.defaults)) + node.defaults
+            for name, default in zip(names + [arg.arg for arg in node.kwonlyargs], defaults + node.kw_defaults):
+                give(name, default)
+    return values
+
+
+def follow(node: ast.AST, constants: dict, stop_at: str = "") -> ast.AST:
+    for _ in range(5):
+        if not isinstance(node, (ast.Name, ast.Attribute)) or stop_at in (getattr(node, "id", 0), getattr(node, "attr", 0)):
+            return node
+        node = constants.get(constants.get(id(node)) or ast.unparse(node))
+    return None
+
+
+# ---- src/skipped_paths.py ----
+
+TEST_FILE = re.compile(
+    r"(?:^|/)(?:tests?|testing|__tests__|spec|e2e|fixtures?|__mocks__|mocks?|examples?|samples?|docs?)/"
+    r"|(?:^|/)(?:test_[^/]*|conftest)\.py$|[._-](?:test|spec|stories|mock)s?\.\w+$",
+    re.I,
+)
+
+
+# ---- src/rsa_problems.py ----
+
+SHORT_KEY = "a {}-bit key is too short, and an attacker may be able to work out the private key; use 3072 bits (2048 at least)"
+OLD_PADDING = "PKCS#1 v1.5 padding can let an attacker decrypt messages by watching how errors differ; use OAEP with SHA-256"
+NO_PADDING = "RSA without padding does not protect the message; use OAEP with SHA-256"
+OLD_SIGNATURE = "SHA-1 and MD5 collisions let an attacker reuse a signature on another document; use SHA-256"
+
+
+def key_problem(bits: int) -> list:
+    if not bits or bits >= 2048:
+        return []
+    return [("high" if bits <= 1024 else "medium", SHORT_KEY.format(bits))]
+
+
 # ---- src/ks003_python.py ----
 
 ECB_MESSAGE = "ECB mode leaks patterns, because equal blocks encrypt to equal blocks; use AES-GCM or ChaCha20-Poly1305"
@@ -320,6 +387,92 @@ def ks003_weak_ciphers(name: str, language: str, text: str) -> Iterator[Finding]
         stack.extend(ast.iter_child_nodes(node))
     for line, (severity, message) in sorted(problems.items()):
         yield Finding("KS003", severity, name, line, message, snippet_at(lines, line))
+
+
+# ---- src/ks010_python.py ----
+
+KEY_CALLS = (
+    (re.compile(r"cryptography\..*\.(?:rsa\.generate_private_key|dh\.generate_parameters)"), 1, "key_size"),
+    (re.compile(r"cryptography\..*\.dsa\.generate_(?:private_key|parameters)"), 0, "key_size"),
+    (re.compile(r"Crypto(?:dome)?\.PublicKey\.(?:RSA|DSA)\.generate|paramiko\.(?:\w+\.)?(?:RSAKey|DSSKey)\.generate"), 0, "bits"),
+    (re.compile(r"rsa\.newkeys"), 0, "nbits"),
+)
+OLD_ENCRYPTION = re.compile(r"Crypto(?:dome)?\.Cipher\.PKCS1_v1_5\.new|rsa\.(?:encrypt|decrypt)")
+OLD_PADDING_CALL = re.compile(r"cryptography\..*\.PKCS1v15")
+OLD_HASH = re.compile(r"cryptography\..*\.hashes\.(?:SHA1|MD5)|Crypto(?:dome)?\.Hash\.(?:SHA1?|MD5)\.new")
+RANK = ("high", "medium", "low")
+
+
+def _number(node: ast.AST, constants: dict) -> int:
+    node = follow(node, constants)
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if isinstance(node, ast.BinOp):
+        left, right = follow(node.left, constants), follow(node.right, constants)
+        left, right = getattr(left, "value", None), getattr(right, "value", None)
+        if type(left) is int and type(right) is int and 0 <= left <= 65536 and 0 <= right <= 65536:
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, (ast.Pow, ast.LShift)) and right <= 16:
+                return left**right if isinstance(node.op, ast.Pow) else left << right
+    return None
+
+
+def _argument(call: ast.Call, position: int, name: str) -> ast.AST:
+    named = [keyword.value for keyword in call.keywords if keyword.arg == name]
+    if not named and any(isinstance(arg, ast.Starred) for arg in call.args[: position + 1]):
+        return None
+    return (named or call.args[position : position + 1] or [None])[0]
+
+
+def _given(call: ast.Call, names: dict, constants: dict, deep: int = 3) -> list:
+    paths, most = [], None if deep == 3 else 3
+    for arg in [*call.args[:most], *(keyword.value for keyword in call.keywords[:most])]:
+        known = follow(arg, constants) or arg
+        paths.append(full_name(known.func if isinstance(known, ast.Call) else known, names))
+        # SHA-1 inside MGF1 only spreads the padding, so it is not a weakness
+        if deep > 1 and isinstance(known, ast.Call) and not paths[-1].endswith(".MGF1"):
+            paths += _given(known, names, constants, deep - 1)
+    return paths
+
+
+def _call_problem(call: ast.Call, names: dict, constants: dict) -> list:
+    called = full_name(call.func, names)
+    for path, position, keyword in KEY_CALLS:
+        if path.fullmatch(called):
+            return key_problem(_number(_argument(call, position, keyword), constants))
+    if OLD_ENCRYPTION.fullmatch(called):
+        return [("medium", OLD_PADDING)]
+    if called == "rsa.sign":
+        given = follow(_argument(call, 2, "hash_method"), constants)
+        return [("medium", OLD_SIGNATURE)] if getattr(given, "value", "") in ("SHA-1", "MD5") else []
+    action = getattr(call.func, "attr", "")
+    if action == "generate_key":  # pyOpenSSL: key.generate_key(crypto.TYPE_RSA, 1024)
+        if re.fullmatch(r"OpenSSL\.crypto\.TYPE_[RD]SA", full_name(_argument(call, 0, "type"), names)):
+            return key_problem(_number(_argument(call, 1, "bits"), constants))
+    if action in ("encrypt", "decrypt") and any(map(OLD_PADDING_CALL.fullmatch, _given(call, names, constants))):
+        return [("medium", OLD_PADDING)]
+    if action in ("sign", "verify") and any(map(OLD_HASH.fullmatch, _given(call, names, constants))):
+        return [("medium" if action == "sign" else "low", OLD_SIGNATURE)]
+    return []
+
+
+@rule("KS010")
+def ks010_weak_rsa(name: str, language: str, text: str) -> Iterator[Finding]:
+    if language != "python" or TEST_FILE.search(name):
+        return
+    if not re.search(r"cryptography|Crypto|\brsa\b|paramiko|OpenSSL", text):
+        return
+    tree = parse_python(text)
+    names, constants = imported_names(tree), constants_in(tree)
+    lines, _ = line_index(text)
+    by_line = {}
+    for node in ast.walk(tree):
+        for severity, message in _call_problem(node, names, constants) if isinstance(node, ast.Call) else ():
+            by_line.setdefault(node.lineno, []).append((RANK.index(severity), message))
+    for line, problems in sorted(by_line.items()):
+        rank, message = min(problems)
+        yield Finding("KS010", RANK[rank], name, line, message, snippet_at(lines, line))
 
 
 # ---- set by build.py ----

@@ -28,7 +28,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -366,7 +366,7 @@ JS_TARGET = re.compile(
     r"([\w$]+)\s*(?::[^=;,(){}?]+)?(?:[+]|\|\||\?\?)?=(?![=>])|(?:^|[{,(])\s*['\"]?([\w$]+)['\"]?\s*:(?!:)"
 )
 JS_FUNCTION = re.compile(
-    r"\bfunction\b\s*\*?\s*([\w$]+)"
+    r"\bfunction\b\s*(?:\*\s*)?([\w$]+)"
     r"|([\w$]+)['\"]?\s*(?::[^=(]*)?[=:]\s*(?:async\b\s*)?(?:function\b[^(]*|[^=;(]*=>)\s*$"
     r"|^\s*(?:(?:static|async|public|private|protected|export|default|override|get)\s+)*[*#]?([\w$]+)\s*(?::[^=]*)?$"
 )

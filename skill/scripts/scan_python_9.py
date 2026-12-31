@@ -29,7 +29,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -327,20 +327,23 @@ def _argument(call: ast.Call, position: int, name: str) -> ast.AST:
     return (named or call.args[position : position + 1] or [None])[0]
 
 
-def _last_name(node: ast.AST) -> str:
-    return getattr(node, "id", "") or getattr(node, "attr", "")
+def _place(node: ast.AST) -> tuple:
+    if isinstance(node, ast.Name):
+        return "", node.id
+    owner = getattr(node, "value", None) if isinstance(node, ast.Attribute) else None
+    return (getattr(owner, "id", "") or getattr(owner, "attr", ""), node.attr) if owner else None
 
 
 def _changed_names(nodes: list) -> set:
     changed = set()
     for node in nodes:
         if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
-            changed.add(_last_name(node.value))
+            changed.add(_place(node.value))
         elif isinstance(node, ast.AugAssign):
-            changed.add(_last_name(node.target))
+            changed.add(_place(node.target))
         elif isinstance(node, ast.Attribute) and node.attr in ("update", "setdefault"):
-            changed.add(_last_name(node.value))
-    return changed
+            changed.add(_place(node.value))
+    return changed - {None}
 
 
 def _entries(node: ast.AST, constants: dict) -> dict:
@@ -383,10 +386,13 @@ def _algorithm_problem(node: ast.AST, names: dict, constants: dict) -> tuple:
     return ("medium", MIXED) if len(families) == 2 else None
 
 
-def _decode_problem(call: ast.Call, called: str, names: dict, constants: dict) -> tuple:
-    options = _argument(call, 3, "options")
+def _decode_problem(call: ast.Call, called: str, changed: set, names: dict, constants: dict) -> tuple:
+    jws = called == "jose.jws.verify"  # its fourth argument is verify, not options
+    options = _argument(call, 99 if jws else 3, "options")
     settings = {} if options is None else _entries(options, constants)
-    if _is_off(_argument(call, 99, "verify"), constants) or settings and _is_off(
+    if _place(options) in changed:
+        settings = None
+    if _is_off(_argument(call, 3 if jws else 99, "verify"), constants) or settings and _is_off(
         settings.get("verify_signature"), constants
     ):
         return "high", NOT_CHECKED
@@ -414,7 +420,7 @@ def _encode_problem(call: ast.Call, changed: set, constants: dict) -> tuple:
         if str(known.value).lower() == "none" and (known.value is not None or no_key):
             return "high", UNSIGNED
     payload = _argument(call, 0, "payload") or _argument(call, 0, "claims")
-    if _last_name(payload) in changed:
+    if _place(payload) in changed:
         return None
     claims = _entries(payload, constants)
     return ("medium", NEVER_EXPIRES) if claims is not None and "exp" not in claims else None
@@ -433,7 +439,7 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
         called = full_name(node.func, names) if isinstance(node, ast.Call) else ""
         problem = None
         if DECODE.fullmatch(called):
-            problem = _decode_problem(node, called, names, constants)
+            problem = _decode_problem(node, called, changed, names, constants)
             verified = verified or not problem or problem[1] != NOT_CHECKED
         elif ENCODE.fullmatch(called):
             problem = _encode_problem(node, changed, constants)
