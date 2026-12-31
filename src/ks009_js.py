@@ -9,23 +9,26 @@ from js_mask import plain_js
 from js_values import Reader
 from skipped_paths import TEST_FILE
 
-NOT_CHECKED = "this reads the token without checking its signature, so anyone can write their own; use {} instead"
-UNSIGNED = "the none algorithm means no signature, so anyone can write their own token; use HS256, RS256 or EdDSA"
+NOT_CHECKED = "this reads the token without checking its signature, so anyone can write one; use {}"
+UNSIGNED = "the none algorithm means no signature, so anyone can write one; use HS256, RS256 or EdDSA"
 TOKEN_CHOOSES = "the token itself chooses how it is checked; write the algorithm you expect in the code"
-MIXED = "shared-secret (HS) and public-key algorithms are accepted together, so the public key can sign tokens; allow one"
+MIXED = "HS and public-key algorithms are accepted together, so the public key can sign tokens; allow one"
 NEVER_EXPIRES = "this token never expires, so a stolen one works for ever; set {}"
 EXPIRY_IGNORED = "expired tokens are accepted, so a stolen one works for ever; keep the check on"
 RANK = ("high", "medium")
 
 # import jwt, { sign, verify as check } from "jsonwebtoken"; const jwt = require("jsonwebtoken")
 IMPORT = re.compile(r"(?:\bfrom\s*|=\s*(?:await\s+)?(?:require|import)\s*\(\s*)(['\"])(?:jsonwebtoken|jose(?:/[\w/]+)?)\1")
-CLAUSE = re.compile(r"(?:\b(?:import|const|let|var)\s|,)([^;'\"=()]*)\Z")  # what stands before it
+# what stands before it
+CLAUSE = re.compile(r"(?:\b(?:import|const|let|var)\s|,)([^;'\"=()]*)\Z")
 ALGORITHMS = re.compile(r"\balgorithms?['\"]?\s*:\s*(\[[^\[\]]{0,300}(?:\[[^\[\]]{0,60}\][^\[\]]{0,300})?\]|['\"][\w ]{0,20}['\"]|[\w$]+)")
 NAMES = re.compile(r"['\"]([A-Za-z]{2,5}\d{0,3}[A-Z]?)['\"]")
 FROM_TOKEN = re.compile(r"header\w{0,20}\s*(?:\(\s*[\w$.]{1,60}\s*\)\s*)?(?:[?!]\s*)?(?:\.\s*)?(?:alg\b|\[\s*['\"]alg['\"])", re.I)
-TAKEN_ALG = re.compile(r"\{[^{}]{0,200}\balg\b[^{}]{0,200}\}\s*=\s*[^;\n]{0,100}header", re.I)  # const { alg } = x.header
+# const { alg } = x.header
+TAKEN_ALG = re.compile(r"\{[^{}]{0,200}\balg\b[^{}]{0,200}\}\s*=\s*[^;\n]{0,100}header", re.I)
 IGNORES_EXPIRY = re.compile(r"(?<![\w$.])ignoreExpiration['\"]?\s*:\s*(?:true|!0)\b")
-UNPACKED = re.compile(r"\{([^{}]{0,300})\}\s*=\s*([\w$]+)")  # const { sign, verify } = jwt
+# const { sign, verify } = jwt
+UNPACKED = re.compile(r"\{([^{}]{0,300})\}\s*=\s*([\w$]+)")
 VERIFIERS = ("verify", "jwtVerify", "compactVerify")
 CHECKS = re.compile(r"\b(jwtVerify|compactVerify|verify\w{0,40}(?:Token|JWT|Jwt))\s*\(")
 # the file's own verifyToken: it may only decode, so calling it proves nothing
@@ -56,16 +59,18 @@ def _bare(text: str) -> str:
     return text[1:-1].strip() if text.startswith("(") and text.endswith(")") else text
 
 
-def _sign_problem(read: Reader, start: int) -> list:
-    """sign(payload, key, options) without an expiry."""
+def _sign_problem(read: Reader, start: int, how: str) -> list:
+    """sign(payload, key, options), sign.call(this, payload, ...) or sign.apply(this, [payload, ...]) without an expiry."""
     arguments = read.pieces(start)
+    if how:
+        arguments = arguments[1:]
+    if how == "apply":
+        arguments = read.pieces(1, text=arguments[0]) if arguments and arguments[0][:1] == "[" else []
     if len(arguments) < 2 or any(text.startswith("...") for text in arguments):
         return []
     claims = read.options(_bare(arguments[0]))
-    if len(arguments) > 2 and not CALLBACK.match(arguments[2]):
-        options = read.options(_bare(arguments[2]))
-    else:
-        options = {}
+    alone = len(arguments) < 3 or CALLBACK.match(arguments[2])
+    options = {} if alone else read.options(_bare(arguments[2]))
     if claims is None or options is None or "exp" in claims or "expiresIn" in options:
         return []
     return [("medium", NEVER_EXPIRES.format("expiresIn"))]
@@ -73,23 +78,22 @@ def _sign_problem(read: Reader, start: int) -> list:
 
 def _jose_problem(read: Reader, match: re.Match) -> list:
     """new SignJWT(claims)...sign(key) without an expiry."""
-    chain = read.code[match.end() : match.end() + 1500]
-    end = re.search(r"\.\s*sign\s*\(|;|\bSignJWT\b", chain)  # not the next statement's
+    chain = read.code[match.end() - 1 : match.end() + 1500]
+    for _ in range(9):  # drop what is in brackets
+        chain = re.sub(r"\([^()]*\)|\{[^{}]*\}", "", chain)
+    end = re.search(r"\.\s*sign\b|;|\bSignJWT\b", chain)
     arguments = read.pieces(match.end())
     if not end or end.group()[0] != "." or "setExpirationTime" in chain[: end.start()] or not arguments:
         return []
     claims = read.options(_bare(arguments[0])) if arguments[0] else {}
-    if claims is None or "exp" in claims:
-        return []
-    return [("medium", NEVER_EXPIRES.format("setExpirationTime()"))]
+    return [] if claims is None or "exp" in claims else [("medium", NEVER_EXPIRES.format("setExpirationTime()"))]
 
 
 @rule("KS009")
 def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
     """A JWT that is not checked properly, or never expires (JS/TS)."""
-    if language not in ("javascript", "typescript") or TEST_FILE.search(name):
-        return
-    if not re.search(r"jwt|jsonwebtoken|['\"]jose['\"]", text, re.I):
+    known = language in ("javascript", "typescript") and re.search(r"jwt|jsonweb|['\"]jose['\"]", text, re.I)
+    if not known or TEST_FILE.search(name):
         return
     code = plain_js(text)
     read, (modules, functions) = Reader(code), _imported(code)
@@ -121,16 +125,15 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
             found.append((match.start(), [("high", TOKEN_CHOOSES)]))
         elif len({algorithm.startswith("HS") for algorithm in given}) == 2:
             found.append((match.start(), [("medium", MIXED)]))
-    for match in IGNORES_EXPIRY.finditer(code):
-        found.append((match.start(), [("medium", EXPIRY_IGNORED)]))
+    found += [(match.start(), [("medium", EXPIRY_IGNORED)]) for match in IGNORES_EXPIRY.finditer(code)]
     for match, function in calls:
         problems = []
         if function == "UnsecuredJWT":
             problems = [("high", UNSIGNED)]
         elif not match.group().endswith("("):
             continue
-        elif function == "sign" and not match.group(3):
-            problems = _sign_problem(read, match.end())
+        elif function == "sign":
+            problems = _sign_problem(read, match.end(), match.group(3))
         elif function == "SignJWT":
             problems = _jose_problem(read, match)
         elif function in ("decode", "decodeJwt") and not verified:

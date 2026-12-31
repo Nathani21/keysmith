@@ -50,6 +50,9 @@ def found(script, filename, source, tmp_path):
         ("import paramiko\nparamiko.RSAKey.generate(1024)", 2, "high"),
         ("from paramiko import RSAKey\nRSAKey.generate(bits=1024)", 2, "high"),
         ("from OpenSSL import crypto\nk.generate_key(crypto.TYPE_RSA, 1024)", 2, "high"),
+        ("from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nrsa.generate_private_key(*(65537,), key_size=1024)", 3, "high"),
+        ("from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nk.sign(d, ec.ECDSA(algorithm=hashes.SHA1()))", 3, "medium"),
+        ("from OpenSSL import crypto\nk.generate_key(type=crypto.TYPE_RSA, bits=1024)", 2, "high"),
     ],
 )
 def test_python_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -78,6 +81,9 @@ def test_python_mistakes_are_flagged(tmp_path, source, line, severity):
         "rsa = Thing()\nrsa.encrypt(m, k)",
         "import cryptography\nbox.encrypt(m, k)\nkey.sign(m)",
         "# import rsa\nTEXT = 'rsa.newkeys(512)'",
+        "from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nk.sign(d, ec.ECDSA(algorithm=hashes.SHA256()))",
+        "from OpenSSL import crypto\nk.generate_key(type=crypto.TYPE_RSA, bits=2048)",
+        "from OpenSSL import crypto\nk.generate_key()",
     ],
 )
 def test_python_look_alikes_are_not_flagged(tmp_path, source):
@@ -117,6 +123,16 @@ def test_python_look_alikes_are_not_flagged(tmp_path, source):
         ("generateKeyPairSync('rsa', { modulusLength: 1024 }); createSign('sha1')", 1, "high"),
         ("const ALG = 'RSA-SHA1';\ncrypto.createSign(ALG).update(d).sign(k);", 2, "medium"),
         ("crypto.createSign('sha1WithRSAEncryption')", 1, "medium"),
+        ("crypto.subtle.importKey('spki', d, {hash:'SHA-1', name:'RSA-PSS'}, false, ['verify'])", 1, "low"),
+        ("crypto.subtle.importKey('spki', d, {name:'RSA-PSS', hash:'SHA-1'}, false, ['verify'])", 1, "low"),
+        ("subtle.importKey('jwk', d, { name: 'RSASSA-PKCS1-v1_5', hash: { name: 'SHA-1' } }, true, ['verify'])", 1, "low"),
+        ("subtle.importKey('jwk', d, { hash: { name: 'SHA-1' }, name: 'RSASSA-PKCS1-v1_5' }, true, ['sign'])", 1, "medium"),
+        ("subtle.generateKey({ name: 'RSA-PSS', hash: 'SHA-1', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]) }, true, ['sign', 'verify'])", 1, "medium"),
+        ("subtle.sign({ name: 'ECDSA', hash: 'SHA-1' }, k, d)", 1, "medium"),
+        ("subtle.verify({ name: 'ECDSA', hash: 'SHA-1' }, k, s, d)", 1, "low"),
+        ("const { sign } = require('node:crypto'); sign('sha1', data, privateKey)", 1, "medium"),
+        ("import { createHash, verify as check } from 'crypto';\ncheck('RSA-SHA1', d, k, s)", 2, "low"),
+        ("const { sign: s } = require('crypto');\ns('md5', d, k)", 2, "medium"),
     ],
 )
 def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -147,6 +163,9 @@ def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
         "// publicEncrypt({ key, padding: RSA_PKCS1_PADDING }, d)",
         "crypto.createSign(alg)",
         "crypto.sign(null, d, k)",
+        "const a = [{ name: 'RSA-OAEP', hash: 'SHA-1' }, { name: 'RSA-PSS', hash: 'SHA-256' }]",
+        "import { sign } from './payments';\nsign('MD5', params)",
+        "import { sign } from 'node:crypto';\nsign('sha256', d, k); o.sign('sha1')",
     ],
 )
 def test_js_look_alikes_are_not_flagged(tmp_path, source):
@@ -172,6 +191,9 @@ HOSTILE = {
     "long name": "a" * 600_000,
     "spaces": "modulusLength" + " " * 600_000,
     "signatures": "'RSA-PSS' hash " * 40_000,
+    "hashes": "hash: 'SHA-1' " * 40_000,
+    "names": "name: 'RSA-PSS', hash: 'SHA-1' } , a , [ " * 20_000,
+    "imports": "{ sign as a, verify as b } from 'crypto'; a('md5') " * 15_000,
     "encryptors": "a = new JSEncrypt " * 40_000,
 }
 

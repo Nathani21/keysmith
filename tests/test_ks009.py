@@ -54,6 +54,10 @@ def found(script, filename, source, tmp_path):
         ("import jwt\noptions = {'verify_signature': False}\njwt.decode(t, k, algorithms=['HS256'], options=options)", 3, "high"),
         ("from jose import jws\njws.verify(t, k, ['HS256'], False)", 2, "high"),
         ("from jose import jws\njws.verify(t, k, ['HS256'], verify=False)", 2, "high"),
+        ("import jwt\nclass Auth:\n    options = {'verify_signature': False}\nclass Http:\n    options = {}\nHttp.options['timeout'] = 10\njwt.decode(t, k, algorithms=['HS256'], options=Auth.options)", 7, "high"),
+        ("import jwt\noptions = {'verify_signature': False}\nHttp.options['timeout'] = 10\njwt.decode(t, k, algorithms=['HS256'], options=options)", 4, "high"),
+        ("import jwt\ndata['a']['b'] = 1\njwt.encode({'sub': u}, k)", 3, "medium"),
+        ("import jwt\nf()['b'] = 1\n\njwt.encode({'sub': u}, k)", 4, "medium"),
     ],
 )
 def test_python_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -88,6 +92,7 @@ def test_python_mistakes_are_flagged(tmp_path, source, line, severity):
         "import jwt\noptions = {'verify_signature': False}\noptions['verify_signature'] = True\njwt.decode(t, k, algorithms=['HS256'], options=options)",
         "from jose import jws\njws.verify(t, k, ['HS256'], True)",
         "from jose import jws\njws.verify(t, k, ['HS256'])",
+        "import jwt\nclass Auth:\n    options = {'verify_signature': False}\nAuth.options['verify_signature'] = True\njwt.decode(t, k, algorithms=['HS256'], options=Auth.options)",
     ],
 )
 def test_python_look_alikes_are_not_flagged(tmp_path, source):
@@ -146,6 +151,9 @@ def test_python_look_alikes_are_not_flagged(tmp_path, source):
         ("import jwt from 'jsonwebtoken';\njwt.decode.call(null, t)", 2, "medium"),
         ("import { SignJWT } from 'jose'\nnew SignJWT({ sub: 'u' }).setIssuedAt(new Date()).sign(k)", 2, "medium"),
         ("import { SignJWT } from 'jose'\nnew SignJWT().setSubject(u).sign(k)", 2, "medium"),
+        ("import { SignJWT } from 'jose';\nnew SignJWT({sub: (() => { return u; })()})\n  .setProtectedHeader({alg: 'HS256'}).sign(k);", 2, "medium"),
+        ("import jwt from 'jsonwebtoken';\njwt.sign.apply({}, [{sub: u}, key]);", 2, "medium"),
+        ("import jwt from 'jsonwebtoken';\njwt.sign.call(null, {sub: u}, key);", 2, "medium"),
     ],
 )
 def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -196,6 +204,11 @@ def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
         "import { SignJWT } from 'jose'\nconst unused = new SignJWT({ sub: 'u' })\nawait new SignJWT({ exp: 2000000000 }).sign(k)",
         "import jwt from 'jsonwebtoken';\njwt.sign.apply({}, [{ exp: 2000000000 }, key]);",
         "import jwt from 'jsonwebtoken';\njwt.sign.call({}, { exp: 2000000000 }, key);",
+        "import { SignJWT } from 'jose';\nnew SignJWT({sub: (() => { return u; })()}).setExpirationTime(f(() => { g(); })).sign(k);",
+        "import { SignJWT } from 'jose'\nnew SignJWT({ sub: 'u' })",
+        "import jwt from 'jsonwebtoken';\njwt.sign.call(null, {sub: u}, key, { expiresIn: '1h' });",
+        "import jwt from 'jsonwebtoken';\njwt.sign.apply(null, args);",
+        "import jwt from 'jsonwebtoken';\njwt.sign.apply(null, [{sub: u}, key, { expiresIn: 60 }]); jwt.sign.apply(null)",
     ],
 )
 def test_js_look_alikes_are_not_flagged(tmp_path, source):
@@ -234,6 +247,7 @@ HOSTILE = {
     "verifiers": "verify(a) " * 50_000,
     "unpacked": "{ a } = b " * 50_000,
     "spaces after header": "const a = header" + " " * 1900 + "(x)\ny = { algorithms: a }\n",
+    "nested chains": "import { SignJWT } from 'jose'\n" + ("new SignJWT(" + "({" * 700 + ")") * 400,
     "chains": "new SignJWT(a)." * 30_000,
 }
 

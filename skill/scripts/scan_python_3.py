@@ -419,9 +419,9 @@ def _number(node: ast.AST, constants: dict) -> int:
 
 
 def _argument(call: ast.Call, position: int, name: str) -> ast.AST:
-    if any(isinstance(arg, ast.Starred) for arg in call.args[: position + 1]):
-        return None
     named = [keyword.value for keyword in call.keywords if keyword.arg == name]
+    if not named and any(isinstance(arg, ast.Starred) for arg in call.args[: position + 1]):
+        return None
     return (named or call.args[position : position + 1] or [None])[0]
 
 
@@ -429,7 +429,8 @@ def _given(call: ast.Call, names: dict, constants: dict) -> list:
     paths = []
     for arg in [*call.args, *(keyword.value for keyword in call.keywords)]:
         known = follow(arg, constants)
-        for part in [known, *known.args[:3]] if isinstance(known, ast.Call) else [known or arg]:
+        inside = [*known.args[:3], *(item.value for item in known.keywords[:3])] if isinstance(known, ast.Call) else []
+        for part in [known or arg, *inside]:
             part = follow(part, constants) or part
             paths.append(full_name(part.func if isinstance(part, ast.Call) else part, names))
     return paths
@@ -446,8 +447,8 @@ def _call_problem(call: ast.Call, names: dict, constants: dict) -> list:
         given = follow(_argument(call, 2, "hash_method"), constants)
         return [("medium", OLD_SIGNATURE)] if getattr(given, "value", "") in ("SHA-1", "MD5") else []
     action = getattr(call.func, "attr", "")
-    if action == "generate_key" and call.args:  # pyOpenSSL: key.generate_key(crypto.TYPE_RSA, 1024)
-        if re.fullmatch(r"OpenSSL\.crypto\.TYPE_[RD]SA", full_name(call.args[0], names)):
+    if action == "generate_key":  # pyOpenSSL: key.generate_key(crypto.TYPE_RSA, 1024)
+        if re.fullmatch(r"OpenSSL\.crypto\.TYPE_[RD]SA", full_name(_argument(call, 0, "type"), names)):
             return key_problem(_number(_argument(call, 1, "bits"), constants))
     if action in ("encrypt", "decrypt") and any(map(OLD_PADDING_CALL.fullmatch, _given(call, names, constants))):
         return [("medium", OLD_PADDING)]
