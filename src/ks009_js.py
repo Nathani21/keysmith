@@ -10,9 +10,9 @@ from js_values import Reader
 from skipped_paths import TEST_FILE
 
 NOT_CHECKED = "this reads the token without checking its signature, so anyone can write one; use {}"
-UNSIGNED = "the none algorithm means no signature, so anyone can write one; use HS256, RS256 or EdDSA"
-TOKEN_CHOOSES = "the token itself chooses how it is checked; write the algorithm you expect in the code"
-MIXED = "HS and public-key algorithms are accepted together, so the public key can sign tokens; allow one"
+UNSIGNED = "none means no signature, so anyone can write a token; use HS256, RS256 or EdDSA"
+TOKEN_CHOOSES = "the token itself chooses how it is checked; name the algorithm in the code"
+MIXED = "HS and public-key algorithms together let the public key sign tokens; allow one"
 NEVER_EXPIRES = "this token never expires, so a stolen one works for ever; set {}"
 EXPIRY_IGNORED = "expired tokens are accepted, so a stolen one works for ever; keep the check on"
 RANK = ("high", "medium")
@@ -29,7 +29,6 @@ TAKEN_ALG = re.compile(r"\{[^{}]{0,200}\balg\b[^{}]{0,200}\}\s*=\s*[^;\n]{0,100}
 IGNORES_EXPIRY = re.compile(r"(?<![\w$.])ignoreExpiration['\"]?\s*:\s*(?:true|!0)\b")
 # const { sign, verify } = jwt
 UNPACKED = re.compile(r"\{([^{}]{0,300})\}\s*=\s*([\w$]+)")
-VERIFIERS = ("verify", "jwtVerify", "compactVerify")
 CHECKS = re.compile(r"\b(jwtVerify|compactVerify|verify\w{0,40}(?:Token|JWT|Jwt))\s*\(")
 # the file's own verifyToken: it may only decode, so calling it proves nothing
 DECLARED = re.compile(
@@ -76,23 +75,26 @@ def _sign_problem(read: Reader, start: int, how: str) -> list:
     return [("medium", NEVER_EXPIRES.format("expiresIn"))]
 
 
-def _is_signed(chain: str) -> bool:
+def _is_signed(code: str, start: int, end: int) -> bool:
     """Does the code after "new SignJWT(" reach .sign( before setExpirationTime or the next statement? One pass."""
+    grouped = re.search(r"(?:^|[^\w$ )\]]|\b(?:await|return)) *\( *new \Z", code[max(0, start - 40) : start])
     depth = 1
-    for match in re.finditer(r"[(){};]|\.\s*sign\s*\(|\b(?:SignJWT|setExpirationTime)\b", chain):
+    for match in re.finditer(r"[(){};]|\.\s*sign\s*\(|\b(?:SignJWT|setExpirationTime)\b", code[end : end + 1500]):
         found = match.group()
-        if not depth and found not in "(){}":
+        if found == "SignJWT" or not depth and found not in "(){}":
             return found[0] == "."
         depth += (found[-1] in "({") - (found in ")}")
-        if not 0 <= depth < 9:
+        if depth < 0 and not grouped:
             break
+        if depth < 0:
+            depth = grouped = 0
     return False
 
 
 def _jose_problem(read: Reader, match: re.Match) -> list:
     """new SignJWT(claims)...sign(key) without an expiry."""
     arguments = read.pieces(match.end())
-    if not arguments or not _is_signed(read.code[match.end() : match.end() + 1500]):
+    if not arguments or not _is_signed(read.code, match.start(), match.end()):
         return []
     claims = read.options(_bare(arguments[0])) if arguments[0] else {}
     return [] if claims is None or "exp" in claims else [("medium", NEVER_EXPIRES.format("setExpirationTime()"))]
@@ -116,7 +118,7 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
     ]
     own = {match.group(1) or match.group(2) for match in DECLARED.finditer(code)}
     verified = (
-        any(function in VERIFIERS and match.group().endswith("(") for match, function in calls)
+        any(function[-6:].lower() == "verify" and match.group()[-1] == "(" for match, function in calls)
         or any(match.group(1) not in own for match in CHECKS.finditer(code))
         or re.search(rf"\bpromisify\s*(?:<[^<>()]{{0,80}}>\s*)?\(\s*(?:(?:{called})\s*\.\s*)?verify\b", code)
     )
@@ -138,7 +140,7 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
         problems = []
         if function == "UnsecuredJWT":
             problems = [("high", UNSIGNED)]
-        elif not match.group().endswith("("):
+        elif match.group()[-1] != "(":
             continue
         elif function == "sign":
             problems = _sign_problem(read, match.end(), match.group(3))

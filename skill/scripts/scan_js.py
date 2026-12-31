@@ -28,7 +28,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -271,7 +271,7 @@ def _blank(text: str, keep: str = "") -> str:
 
 def plain_js(text: str) -> str:
     out, i = [], 0
-    modes = []  # "text" in a template literal, or the brace depth inside its ${...}
+    modes = []
     while i < len(text):
         in_template = bool(modes) and modes[-1] == "text"
         match = (JS_TEMPLATE if in_template else JS_SKIP).search(text, i)
@@ -318,24 +318,60 @@ JS_PATTERNS = (
     re.compile(r"subtle\.digest\s*\((?=\s*['\"`](SHA-\d+)['\"`])", re.I),
 )
 
+JS_KEPT = re.compile(r"(?<![\w$.])([\w$]+)\s*=\s*(?:\w+\.)?createHash\(\s*['\"`](" + JS_HASH + r")['\"`]\s*\)", re.I)
+JS_UPDATE = re.compile(r"(?<![\w$.])([\w$]+)\s*\.\s*update\s*\(")
+JS_NEXT_UPDATE = re.compile(r"\)\s*\.\s*update\s*\(")
+MAX_UPDATES = 5
+MAX_ARGUMENTS_READ = 3_000_000
+
+
 def mentions_password(source: str) -> bool:
     return any(is_password_name(w) for w in re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", source))
 
 
+def _hashes_password(text: str, opened: int, read: list) -> bool:
+    for _ in range(MAX_UPDATES):
+        if read[0] > MAX_ARGUMENTS_READ:
+            return False
+        arguments = call_arguments(text, opened)
+        read[0] += len(arguments)
+        if mentions_password(arguments):
+            return True
+        following = JS_NEXT_UPDATE.match(text, opened + 1 + len(arguments))
+        if not following:
+            return False
+        opened = following.end() - 1
+    return False
+
+
+def _kept_hashes(text: str, read: list) -> Iterator[tuple]:
+    made = [(match.start(), match.group(1), match) for match in JS_KEPT.finditer(text)]
+    names, latest, position = {name for _, name, _ in made}, {}, 0
+    for update in JS_UPDATE.finditer(text) if made else ():
+        while position < len(made) and made[position][0] < update.start():
+            latest[made[position][1]] = made[position][2]
+            position += 1
+        match = latest.get(update.group(1)) if update.group(1) in names else None
+        if match and _hashes_password(text, update.end() - 1, read):
+            yield match.start(), match.group(2)
+
+
 def _js_ks001(name: str, text: str) -> Iterator[Finding]:
-    seen = set()
+    read = [0]
+    found = [
+        (match.start(), match.group(1))
+        for pattern in JS_PATTERNS
+        for match in pattern.finditer(text)
+        if _hashes_password(text, match.end() - 1, read)
+    ]
     lines, starts = line_index(text)
-    for pattern in JS_PATTERNS:
-        for match in pattern.finditer(text):
-            if not mentions_password(call_arguments(text, match.end() - 1)):
-                continue
-            line = line_of(starts, match.start())
-            if line in seen:
-                continue
+    seen = set()
+    for offset, algorithm in [*found, *_kept_hashes(text, read)]:
+        line = line_of(starts, offset)
+        if line not in seen:
             seen.add(line)
-            algo = match.group(1).lower().replace("-", "")
-            yield Finding("KS001", "high", name, line,
-                          KS001_MESSAGE.format(algo=algo), snippet_at(lines, line))
+            message = KS001_MESSAGE.format(algo=algorithm.lower().replace("-", ""))
+            yield Finding("KS001", "high", name, line, message, snippet_at(lines, line))
 
 
 @rule("KS001")

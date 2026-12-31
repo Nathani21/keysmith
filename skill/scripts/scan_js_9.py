@@ -28,7 +28,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -219,7 +219,7 @@ def _blank(text: str, keep: str = "") -> str:
 
 def plain_js(text: str) -> str:
     out, i = [], 0
-    modes = []  # "text" in a template literal, or the brace depth inside its ${...}
+    modes = []
     while i < len(text):
         in_template = bool(modes) and modes[-1] == "text"
         match = (JS_TEMPLATE if in_template else JS_SKIP).search(text, i)
@@ -278,11 +278,11 @@ class Reader:
             self.constants.setdefault(match.group(1), match.start())
         for match in WRITTEN.finditer(code):
             before, name, chain, after = match.groups()
-            if before or after and (chain or after != "="):  # the first value no longer holds
+            if before or after and (chain or after != "="):
                 self.constants[name] = -1
         for match in PARAMETERS.finditer(code):
             for name in (match.group(2) or match.group(3) or "").split(","):
-                if "=" not in name and not match.group(1):  # a default counts
+                if "=" not in name and not match.group(1):
                     self.constants[name.split(":")[0].strip(" ?\n")] = -1
 
     def pieces(self, start: int, one_value: bool = False, text: str = "") -> list:
@@ -326,7 +326,7 @@ class Reader:
             sign = parts.group(2)
             if left is None or right is None or sign != "*" and right > 40 or left > 2**40:
                 return None
-            if sign == "<<":  # 32 bits
+            if sign == "<<":
                 return (left << right % 32) % 2**32
             return left * right if sign == "*" else left**right
         return self._plain(text)
@@ -344,7 +344,7 @@ class Reader:
         for piece in self.pieces(1, text=text):
             name, colon, value = piece.partition(":")
             found[name.strip(" '\"\n")] = value.strip() if colon else name.strip()
-        return found or None  # nothing read: too long
+        return found or None
 
 
 # ---- src/skipped_paths.py ----
@@ -381,7 +381,7 @@ NODE_RSA_OLD = re.compile(r"\bencryptionScheme['\"]?\s*[:=]\s*(?:\{\s*scheme\s*:
 OLD_HASH = re.compile(r"['\"](?:RSA\W)?(?:SHA\W?1|MD5)(?:WithRSAEncryption)?['\"]", re.I)
 SIGN = re.compile(r"(?<![\w$])(?:create(Sign|Verify)|crypto\s*\.\s*(sign|verify))\s*\(")
 WEB_NAME = r"\bname['\"]?\s*:\s*['\"](?:RSASSA\WPKCS1\Wv1_5|RSA\WPSS|ECDSA)['\"]"
-WEB_HASH = r"\bhash['\"]?\s*:\s*(?:\{\s*name\s*:\s*['\"]SHA\W1['\"]\s*(?:,\s*)?\}|['\"]SHA\W1['\"])"
+WEB_HASH = r"\bhash['\"]?\s*:\s*(?:\{\s*['\"]?name['\"]?\s*:\s*['\"]SHA\W1['\"]\s*(?:,\s*)?\}|['\"]SHA\W1['\"])"
 WEB_SIGN = re.compile(rf"{WEB_NAME}[^{{}}]{{0,200}}?{WEB_HASH}|{WEB_HASH}[^{{}}]{{0,200}}?{WEB_NAME}", re.I)
 USAGES = re.compile(r"[^{};]{0,200}\}\s*,\s*[\w$!]+\s*,\s*\[([^\[\]]{0,100})\]")
 NAMED = re.compile(r"\{([^{}]{0,300})\}\s*(?:from\s*|=\s*require\s*\(\s*)['\"](?:node\W)?crypto['\"]")
@@ -409,6 +409,8 @@ def _node_problem(read: Reader, start: int) -> list:
 
 def _cipher_problem(read: Reader, match: re.Match, old: set, forge: bool) -> list:
     arguments = read.pieces(match.end())
+    if len(arguments) > 1 and not arguments[-1]:
+        arguments.pop()  # encrypt(data,)
     if len(arguments) > 1:
         scheme = read.follow(arguments[1]).strip("'\"").upper()
         return [("medium", OLD_PADDING)] if re.fullmatch(r"RSAES\WPKCS1\WV1_5", scheme) else []
@@ -435,8 +437,13 @@ def ks010_weak_rsa(name: str, language: str, text: str) -> Iterator[Finding]:
     if old or forge:
         found += [(match.start(), _cipher_problem(read, match, old, forge)) for match in CIPHER.finditer(code)]
     signers = [(match, (match.group(1) or match.group(2)).lower()) for match in SIGN.finditer(code)]
+    # function f(sign) { sign("md5") } does not call the imported sign
+    parameters = " ".join(f"{given} {alone}" for word, given, alone in PARAMETERS.findall(code) if not word)
+    hidden = set(re.findall(r"[\w$]+", parameters))
     for names in NAMED.findall(code)[:5]:
         for action, other in re.findall(r"(?:^|,)\s*(sign|verify)\b(?:\s*(?:as\b|:)\s*([\w$]+))?", names)[:5]:
+            if (other or action) in hidden:
+                continue
             called = re.finditer(rf"(?<![\w$.]){re.escape(other or action)}\s*\(", code)
             signers += [(match, action) for match in called]
     for match, action in signers:

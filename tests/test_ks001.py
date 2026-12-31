@@ -1,5 +1,6 @@
 """KS001: fast hashes (MD5, SHA-1, SHA-2, SHA-3, BLAKE2) applied to passwords."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -464,4 +465,37 @@ def test_many_declarations_stay_fast():
     text = "".join(f"def f{i}():\n    pass\n" for i in range(24_000))
     started = time.perf_counter()
     assert list(scan.ks001_weak_password_hashing("big.py", "python", text)) == []
+    assert time.perf_counter() - started < MAX_SECONDS
+
+
+@pytest.mark.parametrize(
+    "source, line",
+    [
+        ("const h = crypto.createHash('sha256');\nh.update(salt);\nh.update(password);", 1),
+        ("let hash = createHash('md5')\nhash.update(user.password)", 1),
+        ("createHash('sha256').update(salt).update(password).digest('hex')", 1),
+        ("const h = createHash('sha256');\nh.update(file);\nconst x = 1;\nconst g = createHash('md5');\ng.update(pwd);", 4),
+    ],
+)
+def test_js_hash_updated_later_is_flagged(tmp_path, source, line):
+    findings = ks001(tmp_path, "app.js", source + "\n")
+    assert [found[0] for found in findings] == [line]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const h = createHash('sha256');\nh.update(file);\nother.update(password);",
+        "const h = createHash('sha256');\nh.update(file);\nh = createHmac('sha256', k);\nh.digest(password);",
+        "createHash('sha256').update(file).digest('hex'); db.update(password)",
+        "db.update(password);\nconst db = createHash('md5');",
+    ],
+)
+def test_js_other_updates_are_not_flagged(tmp_path, source):
+    assert ks001(tmp_path, "app.js", source + "\n") == []
+
+
+def test_js_many_open_hash_calls_stay_fast():
+    started = time.perf_counter()
+    list(scan_js.ks001_weak_password_hashing("a.js", "javascript", "createHash('md5').update(" * 36_000))
     assert time.perf_counter() - started < MAX_SECONDS

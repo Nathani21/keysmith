@@ -6,7 +6,7 @@ from typing import Iterator
 
 from core import Finding, line_index, rule, snippet_at
 from js_mask import plain_js
-from js_values import Reader
+from js_values import PARAMETERS, Reader
 from rsa_problems import NO_PADDING, OLD_PADDING, OLD_SIGNATURE, key_problem
 from skipped_paths import TEST_FILE
 
@@ -23,7 +23,7 @@ OLD_HASH = re.compile(r"['\"](?:RSA\W)?(?:SHA\W?1|MD5)(?:WithRSAEncryption)?['\"
 SIGN = re.compile(r"(?<![\w$])(?:create(Sign|Verify)|crypto\s*\.\s*(sign|verify))\s*\(")
 # Web Crypto: { name: "RSA-PSS", hash: "SHA-1" }, in either order, with hash: { name: "SHA-1" } too
 WEB_NAME = r"\bname['\"]?\s*:\s*['\"](?:RSASSA\WPKCS1\Wv1_5|RSA\WPSS|ECDSA)['\"]"
-WEB_HASH = r"\bhash['\"]?\s*:\s*(?:\{\s*name\s*:\s*['\"]SHA\W1['\"]\s*(?:,\s*)?\}|['\"]SHA\W1['\"])"
+WEB_HASH = r"\bhash['\"]?\s*:\s*(?:\{\s*['\"]?name['\"]?\s*:\s*['\"]SHA\W1['\"]\s*(?:,\s*)?\}|['\"]SHA\W1['\"])"
 WEB_SIGN = re.compile(rf"{WEB_NAME}[^{{}}]{{0,200}}?{WEB_HASH}|{WEB_HASH}[^{{}}]{{0,200}}?{WEB_NAME}", re.I)
 # the rest of importKey(..., algorithm, extractable, ["verify"])
 USAGES = re.compile(r"[^{};]{0,200}\}\s*,\s*[\w$!]+\s*,\s*\[([^\[\]]{0,100})\]")
@@ -56,6 +56,8 @@ def _node_problem(read: Reader, start: int) -> list:
 def _cipher_problem(read: Reader, match: re.Match, old: set, forge: bool) -> list:
     """key.encrypt(data, scheme) in node-forge, and JSEncrypt's encrypt(data)."""
     arguments = read.pieces(match.end())
+    if len(arguments) > 1 and not arguments[-1]:
+        arguments.pop()  # encrypt(data,)
     if len(arguments) > 1:
         scheme = read.follow(arguments[1]).strip("'\"").upper()
         return [("medium", OLD_PADDING)] if re.fullmatch(r"RSAES\WPKCS1\WV1_5", scheme) else []
@@ -83,8 +85,13 @@ def ks010_weak_rsa(name: str, language: str, text: str) -> Iterator[Finding]:
     if old or forge:
         found += [(match.start(), _cipher_problem(read, match, old, forge)) for match in CIPHER.finditer(code)]
     signers = [(match, (match.group(1) or match.group(2)).lower()) for match in SIGN.finditer(code)]
+    # function f(sign) { sign("md5") } does not call the imported sign
+    parameters = " ".join(f"{given} {alone}" for word, given, alone in PARAMETERS.findall(code) if not word)
+    hidden = set(re.findall(r"[\w$]+", parameters))
     for names in NAMED.findall(code)[:5]:
         for action, other in re.findall(r"(?:^|,)\s*(sign|verify)\b(?:\s*(?:as\b|:)\s*([\w$]+))?", names)[:5]:
+            if (other or action) in hidden:
+                continue
             called = re.finditer(rf"(?<![\w$.]){re.escape(other or action)}\s*\(", code)
             signers += [(match, action) for match in called]
     for match, action in signers:

@@ -238,3 +238,18 @@ def test_js_awkward_files_stay_fast(piece, times, calls):
     started = time.perf_counter()
     assert list(js.ks002_insecure_randomness("a.js", "javascript", source)) == []
     assert time.perf_counter() - started < MAX_SECONDS
+
+
+@pytest.mark.parametrize("name", ["reset_token", "session_id", "one_time_password", "user_salt", "api_key", "otp"])
+def test_functions_named_for_the_secret_are_flagged(name):
+    source = f"import random\ndef {name}():\n    return str(random.random())\n"
+    assert [f.line for f in py.ks002_insecure_randomness("a.py", "python", source)] == [3]
+    camel = name.split("_")[0] + "".join(word.title() for word in name.split("_")[1:])
+    source = f"function {camel}() {{\n  return Math.random().toString(36);\n}}\n"
+    assert [f.line for f in js.ks002_insecure_randomness("a.js", "javascript", source)] == [2]
+
+
+@pytest.mark.parametrize("name", ["check_token", "send_otp", "tokenize", "refresh_token", "token_delay", "with_token", "passport"])
+def test_functions_that_use_a_secret_are_not_flagged(name):
+    source = f"import random\ndef {name}():\n    return random.random()\n"
+    assert list(py.ks002_insecure_randomness("a.py", "python", source)) == []

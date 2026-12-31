@@ -28,7 +28,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -219,7 +219,7 @@ def _blank(text: str, keep: str = "") -> str:
 
 def plain_js(text: str) -> str:
     out, i = [], 0
-    modes = []  # "text" in a template literal, or the brace depth inside its ${...}
+    modes = []
     while i < len(text):
         in_template = bool(modes) and modes[-1] == "text"
         match = (JS_TEMPLATE if in_template else JS_SKIP).search(text, i)

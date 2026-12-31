@@ -13,6 +13,8 @@ reviews:
     - "!**/*.png"
     # Generated from src/ by build.py; review src/ instead. CI checks they match.
     - "!skill/scripts/scan_*.py"
+    # A sample shop with mistakes planted on purpose, to measure the scanner.
+    - "!benchmark/app/**"
   path_instructions:
     - path: "src/**"
       instructions: >-
@@ -42,6 +44,11 @@ reviews:
         must do so inside tmp_path. Reading the repo's own checked-in files
         (skill/, src/, tests/) is allowed: that is how SKILL.md and the
         shipped scripts are checked.
+    - path: "benchmark/**"
+      instructions: >-
+        benchmark/app is vulnerable on purpose and is only read, never run or
+        shipped. RESULTS.md is written by benchmark/run.py; a test fails when it
+        is out of date. Missed mistakes listed there are known limits.
     - path: ".github/workflows/**"
       instructions: >-
         The job must stay named "test", because branch protection requires

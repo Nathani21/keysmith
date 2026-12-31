@@ -28,7 +28,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -219,7 +219,7 @@ def _blank(text: str, keep: str = "") -> str:
 
 def plain_js(text: str) -> str:
     out, i = [], 0
-    modes = []  # "text" in a template literal, or the brace depth inside its ${...}
+    modes = []
     while i < len(text):
         in_template = bool(modes) and modes[-1] == "text"
         match = (JS_TEMPLATE if in_template else JS_SKIP).search(text, i)
@@ -278,11 +278,11 @@ class Reader:
             self.constants.setdefault(match.group(1), match.start())
         for match in WRITTEN.finditer(code):
             before, name, chain, after = match.groups()
-            if before or after and (chain or after != "="):  # the first value no longer holds
+            if before or after and (chain or after != "="):
                 self.constants[name] = -1
         for match in PARAMETERS.finditer(code):
             for name in (match.group(2) or match.group(3) or "").split(","):
-                if "=" not in name and not match.group(1):  # a default counts
+                if "=" not in name and not match.group(1):
                     self.constants[name.split(":")[0].strip(" ?\n")] = -1
 
     def pieces(self, start: int, one_value: bool = False, text: str = "") -> list:
@@ -326,7 +326,7 @@ class Reader:
             sign = parts.group(2)
             if left is None or right is None or sign != "*" and right > 40 or left > 2**40:
                 return None
-            if sign == "<<":  # 32 bits
+            if sign == "<<":
                 return (left << right % 32) % 2**32
             return left * right if sign == "*" else left**right
         return self._plain(text)
@@ -344,7 +344,7 @@ class Reader:
         for piece in self.pieces(1, text=text):
             name, colon, value = piece.partition(":")
             found[name.strip(" '\"\n")] = value.strip() if colon else name.strip()
-        return found or None  # nothing read: too long
+        return found or None
 
 
 # ---- src/skipped_paths.py ----
@@ -359,9 +359,9 @@ TEST_FILE = re.compile(
 # ---- src/ks009_js.py ----
 
 NOT_CHECKED = "this reads the token without checking its signature, so anyone can write one; use {}"
-UNSIGNED = "the none algorithm means no signature, so anyone can write one; use HS256, RS256 or EdDSA"
-TOKEN_CHOOSES = "the token itself chooses how it is checked; write the algorithm you expect in the code"
-MIXED = "HS and public-key algorithms are accepted together, so the public key can sign tokens; allow one"
+UNSIGNED = "none means no signature, so anyone can write a token; use HS256, RS256 or EdDSA"
+TOKEN_CHOOSES = "the token itself chooses how it is checked; name the algorithm in the code"
+MIXED = "HS and public-key algorithms together let the public key sign tokens; allow one"
 NEVER_EXPIRES = "this token never expires, so a stolen one works for ever; set {}"
 EXPIRY_IGNORED = "expired tokens are accepted, so a stolen one works for ever; keep the check on"
 RANK = ("high", "medium")
@@ -374,7 +374,6 @@ FROM_TOKEN = re.compile(r"header\w{0,20}\s*(?:\(\s*[\w$.]{1,60}\s*\)\s*)?(?:[?!]
 TAKEN_ALG = re.compile(r"\{[^{}]{0,200}\balg\b[^{}]{0,200}\}\s*=\s*[^;\n]{0,100}header", re.I)
 IGNORES_EXPIRY = re.compile(r"(?<![\w$.])ignoreExpiration['\"]?\s*:\s*(?:true|!0)\b")
 UNPACKED = re.compile(r"\{([^{}]{0,300})\}\s*=\s*([\w$]+)")
-VERIFIERS = ("verify", "jwtVerify", "compactVerify")
 CHECKS = re.compile(r"\b(jwtVerify|compactVerify|verify\w{0,40}(?:Token|JWT|Jwt))\s*\(")
 DECLARED = re.compile(
     r"\bfunction\s+(\w+)|\b(verify\w*)\s*(?:=(?![=>])|:|\([^(){}]{0,200}\)\s*(?::[^{};()]{0,60})?\{)"
@@ -417,21 +416,24 @@ def _sign_problem(read: Reader, start: int, how: str) -> list:
     return [("medium", NEVER_EXPIRES.format("expiresIn"))]
 
 
-def _is_signed(chain: str) -> bool:
+def _is_signed(code: str, start: int, end: int) -> bool:
+    grouped = re.search(r"(?:^|[^\w$ )\]]|\b(?:await|return)) *\( *new \Z", code[max(0, start - 40) : start])
     depth = 1
-    for match in re.finditer(r"[(){};]|\.\s*sign\s*\(|\b(?:SignJWT|setExpirationTime)\b", chain):
+    for match in re.finditer(r"[(){};]|\.\s*sign\s*\(|\b(?:SignJWT|setExpirationTime)\b", code[end : end + 1500]):
         found = match.group()
-        if not depth and found not in "(){}":
+        if found == "SignJWT" or not depth and found not in "(){}":
             return found[0] == "."
         depth += (found[-1] in "({") - (found in ")}")
-        if not 0 <= depth < 9:
+        if depth < 0 and not grouped:
             break
+        if depth < 0:
+            depth = grouped = 0
     return False
 
 
 def _jose_problem(read: Reader, match: re.Match) -> list:
     arguments = read.pieces(match.end())
-    if not arguments or not _is_signed(read.code[match.end() : match.end() + 1500]):
+    if not arguments or not _is_signed(read.code, match.start(), match.end()):
         return []
     claims = read.options(_bare(arguments[0])) if arguments[0] else {}
     return [] if claims is None or "exp" in claims else [("medium", NEVER_EXPIRES.format("setExpirationTime()"))]
@@ -454,7 +456,7 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
     ]
     own = {match.group(1) or match.group(2) for match in DECLARED.finditer(code)}
     verified = (
-        any(function in VERIFIERS and match.group().endswith("(") for match, function in calls)
+        any(function[-6:].lower() == "verify" and match.group()[-1] == "(" for match, function in calls)
         or any(match.group(1) not in own for match in CHECKS.finditer(code))
         or re.search(rf"\bpromisify\s*(?:<[^<>()]{{0,80}}>\s*)?\(\s*(?:(?:{called})\s*\.\s*)?verify\b", code)
     )
@@ -476,7 +478,7 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
         problems = []
         if function == "UnsecuredJWT":
             problems = [("high", UNSIGNED)]
-        elif not match.group().endswith("("):
+        elif match.group()[-1] != "(":
             continue
         elif function == "sign":
             problems = _sign_problem(read, match.end(), match.group(3))

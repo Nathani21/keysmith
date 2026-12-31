@@ -28,7 +28,7 @@ from typing import Any, Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -219,7 +219,7 @@ def _blank(text: str, keep: str = "") -> str:
 
 def plain_js(text: str) -> str:
     out, i = [], 0
-    modes = []  # "text" in a template literal, or the brace depth inside its ${...}
+    modes = []
     while i < len(text):
         in_template = bool(modes) and modes[-1] == "text"
         match = (JS_TEMPLATE if in_template else JS_SKIP).search(text, i)
@@ -278,11 +278,11 @@ class Reader:
             self.constants.setdefault(match.group(1), match.start())
         for match in WRITTEN.finditer(code):
             before, name, chain, after = match.groups()
-            if before or after and (chain or after != "="):  # the first value no longer holds
+            if before or after and (chain or after != "="):
                 self.constants[name] = -1
         for match in PARAMETERS.finditer(code):
             for name in (match.group(2) or match.group(3) or "").split(","):
-                if "=" not in name and not match.group(1):  # a default counts
+                if "=" not in name and not match.group(1):
                     self.constants[name.split(":")[0].strip(" ?\n")] = -1
 
     def pieces(self, start: int, one_value: bool = False, text: str = "") -> list:
@@ -326,7 +326,7 @@ class Reader:
             sign = parts.group(2)
             if left is None or right is None or sign != "*" and right > 40 or left > 2**40:
                 return None
-            if sign == "<<":  # 32 bits
+            if sign == "<<":
                 return (left << right % 32) % 2**32
             return left * right if sign == "*" else left**right
         return self._plain(text)
@@ -344,7 +344,7 @@ class Reader:
         for piece in self.pieces(1, text=text):
             name, colon, value = piece.partition(":")
             found[name.strip(" '\"\n")] = value.strip() if colon else name.strip()
-        return found or None  # nothing read: too long
+        return found or None
 
 
 # ---- src/skipped_paths.py ----

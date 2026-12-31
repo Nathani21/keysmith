@@ -28,7 +28,7 @@ from typing import Callable, Iterator, Optional, Sequence
 
 # ---- src/core.py ----
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -271,7 +271,7 @@ def _blank(text: str, keep: str = "") -> str:
 
 def plain_js(text: str) -> str:
     out, i = [], 0
-    modes = []  # "text" in a template literal, or the brace depth inside its ${...}
+    modes = []
     while i < len(text):
         in_template = bool(modes) and modes[-1] == "text"
         match = (JS_TEMPLATE if in_template else JS_SKIP).search(text, i)
@@ -330,6 +330,13 @@ MAKER_WORDS = frozenset(
     {"generate", "generator", "gen", "create", "make", "new", "get", "random", "build", "issue", "mint", "rand"}
 )
 
+USER_WORDS = frozenset(
+    "add apply attach authenticate authorize cache check clear confirm consume copy count decode decrypt delete "
+    "encode encrypt enter expire fetch find handle has hash hide inject invalidate is load log lookup mask match on "
+    "parse process read redact refresh remove render replace request require resend revoke save scan select send set "
+    "shift should show skip split store strip submit test tokenize track try update use validate verify with write".split()
+)
+
 
 def is_secret_name(identifier: str) -> bool:
     parts = set(name_parts(identifier))
@@ -343,7 +350,11 @@ def is_secret_name(identifier: str) -> bool:
 
 
 def makes_a_secret(function: str) -> bool:
-    return is_secret_name(function) and bool(MAKER_WORDS & set(name_parts(function)))
+    parts = name_parts(function)
+    if not is_secret_name(function):
+        return False
+    names_the_result = parts[-1] in SECRET_WORDS | PASSWORD_WORDS | set(SECRET_PAIRS)
+    return bool(MAKER_WORDS & set(parts)) or names_the_result and parts[0] not in USER_WORDS
 
 
 def in_secret_context(targets: list, function: str) -> bool:
