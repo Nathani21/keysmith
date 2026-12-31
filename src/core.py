@@ -189,8 +189,7 @@ def to_text(result: ScanResult) -> str:
     for s in result.skipped:
         lines.append(f"skipped {s['path']}: {s['reason']}")
     count = len(result.findings)
-    noun = "finding" if count == 1 else "findings"
-    lines.append(f"{SCRIPT_NAME} {VERSION}: {result.files_scanned} files scanned, {count} {noun}")
+    lines.append(f"{SCRIPT_NAME} {VERSION}: {result.files_scanned} files scanned, {count} finding{'s' * (count != 1)}")
     return "\n".join(lines)
 
 

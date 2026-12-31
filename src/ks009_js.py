@@ -77,11 +77,12 @@ def _sign_problem(read: Reader, start: int, how: str) -> list:
 
 def _is_signed(code: str, start: int, end: int) -> bool:
     """Does the code after "new SignJWT(" reach .sign( before setExpirationTime or the next statement? One pass."""
-    grouped = re.search(r"(?:^|[^\w$ )\].]|\b(?:await|return)) *\( *new \Z", code[max(0, start - 40) : start])
-    depth = 1
+    grouped = re.search(r"(?:^|[^\w$ )\].>!]|=>|\b(?:await|return)) *\( *new \Z", code[max(0, start - 40) : start])
+    depth, nested = 1, 0
     for match in re.finditer(r"[(){};]|\.\s*sign\s*\(|\bnew\s+(?:\w+\.)?SignJWT\b|\bsetExpirationTime\b", code[end : end + 1500]):
         found = match.group()
-        if found[0] == "n" or not depth and found not in "(){}":
+        nested += found[0] == "n"
+        if nested > 3 or not depth and found not in "(){}":
             return found[0] == "."
         depth += (found[-1] in "({") - (found in ")}")
         if depth < 0 and not grouped:

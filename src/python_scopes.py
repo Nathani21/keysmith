@@ -9,7 +9,7 @@ class Scopes:
     """Every node with the number of its scope (0 is the module), and where names get their values."""
 
     def __init__(self, tree: ast.AST) -> None:
-        self.nodes, self.parents, self.classes = [], [None], set()
+        self.nodes, self.parents, self.classes, self.shared = [], [None], set(), set()
         self.given, self.dictionaries = {}, {}  # (scope, name) -> how often it is given a value; its dictionary
         stack = [(tree, 0)]
         while stack:
@@ -17,7 +17,7 @@ class Scopes:
             self.nodes.append((node, scope))
             self._bind(node, scope)
             children, inside = list(ast.iter_child_nodes(node)), set()
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            if isinstance(node, (*NAMED[:3], ast.Lambda)):
                 if isinstance(node, ast.ClassDef):
                     self.classes.add(len(self.parents))
                 else:
@@ -39,14 +39,21 @@ class Scopes:
         elif isinstance(node, NAMED):
             names = [node.name]
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            names = node.names * 2  # its values are somewhere else
+            self.shared.update(node.names)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [(alias.asname or alias.name).split(".")[0] for alias in node.names]
         elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict):
             self.dictionaries.update({(scope, getattr(target, "id", "")): node.value for target in node.targets})
         for name in names:
             self.given[scope, name] = self.given.get((scope, name), 0) + 1
 
     def home(self, name: str, scope: int) -> int:
-        """The scope whose variable this name is. A class body's names are seen only in that body."""
+        """The scope whose variable this name is. A class body's names are seen only in that body.
+
+        A name that is global or nonlocal anywhere counts as one variable of the whole file.
+        """
+        if name in self.shared:
+            return 0
         start = scope
         while scope is not None and ((scope, name) not in self.given or scope in self.classes and scope != start):
             scope = self.parents[scope]
@@ -54,7 +61,7 @@ class Scopes:
 
     def dictionary(self, node: ast.AST, scope: int) -> ast.AST:
         """The dictionary behind a name that is given only that value; otherwise the node itself."""
-        if not isinstance(node, ast.Name):
+        if not isinstance(node, ast.Name) or node.id in self.shared:
             return node
         place = self.home(node.id, scope), node.id
         return self.dictionaries.get(place, node) if self.given.get(place) == 1 else node

@@ -28,6 +28,9 @@ JS_KEPT = re.compile(
     re.I,
 )
 JS_NEXT_UPDATE = re.compile(r"\)\s*\.\s*update\s*\(")
+# ") {" or "=> {" after parameters, but not if (...) {
+FUNCTION_BLOCK = re.compile(r"(\w*)\s*\([^()]*\)\s*(?::[^=;{()]{0,60})?(?:=>\s*)?\{\Z")
+CONTROL_WORDS = ("if", "for", "while", "switch", "catch", "with")
 MAX_UPDATES = 5
 MAX_KEPT = 1000  # hash objects followed per file, each for this many characters
 MAX_FOLLOWED = 5000
@@ -63,20 +66,30 @@ def _hashes_password(text: str, opened: int, read: list) -> bool:
 def _kept_hashes(text: str, read: list) -> Iterator[tuple]:
     """(offset, algorithm) of each hash object that is given a password later on.
 
-    A hash is followed until its name is given another value or, for const, let and var, its block ends.
+    A hash is followed until its name is given another value or, for const and let, its block ends, or for var, its function.
     """
-    made = list(JS_KEPT.finditer(text))[:MAX_KEPT]
+    made = list(JS_KEPT.finditer(text))
     if not made:
         return
     code = plain_js(text)
     hidden = hidden_parts(code, {match.group(2) for match in made})
-    for match in made:
+    opened_by, stack = {}, []
+    for brace in re.finditer(r"[{}]", code):
+        if brace.group() == "{":
+            stack.append(brace.start())
+        elif stack:
+            opened_by[brace.start()] = stack.pop()
+    for match in made[:MAX_KEPT]:
         name, depth = match.group(2), 0
         used = re.compile(rf"[{{}}]|(?<![\w$.]){re.escape(name)}\s*(?:(\.\s*update\s*\()|=(?![=>]))")
         for step in used.finditer(code, match.end(), match.end() + MAX_FOLLOWED):
             if step.group() in "{}":
                 depth += 1 if step.group() == "{" else -1
-                if depth < 0 and match.group(1):
+                if depth >= 0 or not match.group(1):
+                    continue
+                opened = opened_by.get(step.start(), 0)
+                block = FUNCTION_BLOCK.search(code, max(0, opened - 300), opened + 1)
+                if match.group(1) != "var" or block and block.group(1) not in CONTROL_WORDS:
                     break
             elif is_hidden(hidden, name, step.start()):
                 continue
@@ -85,6 +98,8 @@ def _kept_hashes(text: str, read: list) -> Iterator[tuple]:
             elif _hashes_password(text, step.end() - 1, read):
                 yield match.start(3), match.group(4)
                 break
+    if len(made) > MAX_KEPT:
+        raise TooManyHashCalls
 
 
 def _js_ks001(name: str, text: str) -> Iterator[Finding]:

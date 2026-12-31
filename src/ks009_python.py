@@ -19,7 +19,7 @@ MIXED = "HS and public-key algorithms together let the public key sign tokens; a
 NEVER_EXPIRES = 'this token never expires, so a stolen one works for ever; add an "exp" claim'
 EXPIRY_IGNORED = "expired tokens are accepted, so a stolen one works for ever; keep the check on"
 
-DECODE = re.compile(r"(?:jose\.)?jwt\.(?:decode|decode_complete)|jose\.jws\.verify")
+DECODE = re.compile(r"(?:jose\.)?jwt\.decode(?:_complete)?|jose\.jws\.verify")
 ENCODE = re.compile(r"(?:jose\.)?jwt\.encode")
 UNVERIFIED = re.compile(r"jose\.jw[ts]\.get_unverified_claims")
 RANK = ("high", "medium")

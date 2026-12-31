@@ -102,6 +102,10 @@ def test_python_mistakes_are_flagged(tmp_path, source, line, severity):
         "import jwt\ndef make(claims=None):\n    if claims is None:\n        claims = {'sub': 1}\n    return jwt.encode(claims, k)\nmake({'exp': 2000000000})",
         "import jwt\nclaims = {'exp': 1}\ndef make(token=jwt.encode(claims, k)):\n    claims = {'sub': 1}\n    return token",
         "import jwt\ndef make():\n    global claims\n    claims = {'sub': 1}\n    return jwt.encode(claims, k)\nclaims = {'exp': 2}",
+        "import jwt\nclaims = {'sub': 1}\ndef unrelated():\n    claims = {'exp': 2}\ndef make():\n    from config import claims\n    return jwt.encode(claims, k)",
+        "import jwt\noptions = {'verify_signature': False}\ndef harden():\n    global options\n    options['verify_signature'] = True\ndef read():\n    return jwt.decode(t, k, algorithms=['HS256'], options=options)",
+        "import jwt\nclaims = {'sub': 1}\ndef fix():\n    global claims\n    claims = {'exp': 1}\ndef make():\n    return jwt.encode(claims, k)",
+        "import jwt\ndef outer():\n    claims = {'sub': 1}\n    def add():\n        nonlocal claims\n        claims['exp'] = 1\n    add()\n    return jwt.encode(claims, k)",
     ],
 )
 def test_python_look_alikes_are_not_flagged(tmp_path, source):
@@ -169,6 +173,8 @@ def test_python_look_alikes_are_not_flagged(tmp_path, source):
         ("import { SignJWT } from 'jose';\nconst t = await (new SignJWT({sub: u})).setIssuedAt().sign(k);", 2, "medium"),
         ("import { SignJWT } from 'jose';\nnew SignJWT({sub: 'u', type: 'SignJWT'}).sign(k);", 2, "medium"),
         ("import { SignJWT } from 'jose';\nnew SignJWT({sub: 'u', SignJWT: 1}).sign(k);", 2, "medium"),
+        ("import { SignJWT } from 'jose';\nconst f = () => (new SignJWT({sub: 'u'})).sign(k);", 2, "medium"),
+        ("import { SignJWT } from 'jose';\nnew SignJWT({\n  sub: 'u',\n  extra: new SignJWT({exp: 2000000000})\n}).sign(k);", 2, "medium"),
     ],
 )
 def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -229,6 +235,8 @@ def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
         "import { SignJWT } from 'jose';\n(new SignJWT({sub: u})).setExpirationTime('1h').sign(k);",
         "import { SignJWT } from 'jose';\naddClaims(new SignJWT({ sub: u })).sign(k)",
         "import { SignJWT } from 'jose';\naddClaims?.(new SignJWT({sub: u})).sign(k);",
+        "import { SignJWT } from 'jose';\naddClaims<SignJWT>(new SignJWT({sub: 'u'})).sign(k);",
+        "import { SignJWT } from 'jose';\naddClaims!(new SignJWT({sub: 'u'})).sign(k);",
     ],
 )
 def test_js_look_alikes_are_not_flagged(tmp_path, source):

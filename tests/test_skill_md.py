@@ -96,6 +96,4 @@ def test_exit_codes_match_the_scanner_docstring():
         assert code in body
     for script in SCRIPTS:
         doc = script.__doc__
-        assert "0  scan finished, no findings" in doc
-        assert "1  scan finished, findings reported" in doc
-        assert "2  the scan could not run" in doc
+        assert "Exit codes: 0 no findings, 1 findings, 2 could not run" in doc

@@ -1,47 +1,53 @@
 """Where a JavaScript function's own parameter hides an outer name."""
 
+import bisect
 import re
 
 FUNCTION_START = re.compile(
     r"(?:\b(if|while|switch|for|catch|with)\s{0,9})?\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
 )
 BODY_MARK = re.compile(r"[()\[\]{},;\n]")
-MAX_BODY = 5000  # characters read to find the end of one function
-MAX_BODIES = 1000  # functions read per file, so hostile files stay fast
-
-
-def _body_end(code: str, start: int) -> int:
-    """Where the function body ends that starts here: after "{" or after "=>"."""
-    is_block = code[start - 1] == "{"
-    if not is_block:
-        start = re.compile(r"\s*").match(code, start).end()
-    depth = int(is_block)
-    for match in BODY_MARK.finditer(code, start, start + MAX_BODY):
-        mark = match.group()
-        if not depth and mark in ",;\n":
-            return match.start()
-        depth += (mark in "([{") - (mark in ")]}")
-        if depth < is_block:
-            return match.start()
-    return start + MAX_BODY
 
 
 def hidden_parts(code: str, names: set) -> dict:
-    """{name: [(start, end)]}: the function bodies in which a parameter has one of these names."""
-    hidden, count = {}, 0
+    """{name: [start, end, start, end, ...]}: the function bodies in which a parameter has one of these names."""
+    starts = {}
     for match in FUNCTION_START.finditer(code):
         keyword, listed, alone = match.groups()
-        if keyword:
-            continue
         # the first word of each: fn in "fn = sign", h in "h: Hash"
         words = [re.match(r"[\s{\[.]*([\w$]*)", part).group(1) for part in (alone or listed).split(",")]
-        for name in names.intersection(words):
-            count += 1
-            if count > MAX_BODIES:
-                return hidden
-            hidden.setdefault(name, []).append((match.end(), _body_end(code, match.end())))
+        own = names.intersection(words)
+        if own and not keyword:
+            start = match.end() - (match.group()[-1] == "{")
+            starts[re.compile(r"\s*").match(code, start).end()] = own
+    hidden, active = {name: [] for name in names}, dict.fromkeys(names, 0)
+
+    def change(own: set, step: int, offset: int) -> None:
+        for name in own:
+            active[name] += step
+            if active[name] == (step > 0):  # the outermost body with this name
+                hidden[name].append(offset)
+
+    # One pass over the brackets. An open one holds the body that ends with it, and the short bodies inside it.
+    waiting, stack = sorted(starts, reverse=True), [((), [])]
+    for match in BODY_MARK.finditer(code) if starts else ():
+        mark, offset, block = match.group(), match.start(), ()
+        while waiting and waiting[-1] <= offset:
+            start = waiting.pop()
+            change(starts[start], 1, start)
+            if start == offset and mark == "{":
+                block = starts[start]
+            else:
+                stack[-1][1].append(starts[start])  # h => h.digest()
+        if mark in "([{":
+            stack.append((block, []))
+            continue
+        while stack[-1][1]:
+            change(stack[-1][1].pop(), -1, offset)
+        if mark in ")]}" and len(stack) > 1:
+            change(stack.pop()[0], -1, offset)
     return hidden
 
 
 def is_hidden(hidden: dict, name: str, offset: int) -> bool:
-    return any(start <= offset < end for start, end in hidden.get(name, ()))
+    return bisect.bisect_right(hidden[name], offset) % 2 == 1

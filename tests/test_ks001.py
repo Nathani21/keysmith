@@ -477,6 +477,8 @@ def test_many_declarations_stay_fast():
         ("const h =\n createHash('sha256').update(password);\nh.update(password);", 2),
         ("const h = createHash('md5');\nconst f = (h) => h.update(file);\nh.update(password);", 1),
         ("let h;\nif (old) { h = createHash('md5'); }\nh.update(password);", 2),
+        ("function f(password) {\n  { var h = createHash('md5'); }\n  h.update(password);\n}", 2),
+        ("function f(password) {\n  if (old) { var h = createHash('md5'); }\n  h.update(password);\n}", 2),
         ("const h: Hash = createHash('md5');\nif (salt) { h.update(salt); }\nh.update(password);", 1),
         ("const h = createHash('sha256');\nh.update(file);\nconst x = 1;\nconst g = createHash('md5');\ng.update(pwd);", 4),
     ],
@@ -497,6 +499,7 @@ def test_js_hash_updated_later_is_flagged(tmp_path, source, line):
         "function checksum(file) {\n  const h = createHash('sha256');\n  h.update(file);\n}\nfunction updateUser(h, password) {\n  h.update(password);\n}",
         "const h = createHash('sha256');\nh.update(file);\nconst save = (h, password) => h.update(password);",
         "function a() { const h = createHash('md5'); h.update(file); }\nh.update(password);",
+        "function a() { var h = createHash('md5'); h.update(file); }\nh.update(password);",
     ],
 )
 def test_js_other_updates_are_not_flagged(tmp_path, source):
@@ -516,3 +519,25 @@ def test_js_file_with_too_many_hash_calls_is_listed_as_skipped(tmp_path):
     result = scan_js.scan_path(tmp_path)
     assert [found.line for found in result.findings if found.rule == "KS001"] == [1]
     assert result.skipped == [{"path": "a.js", "reason": "KS001: check failed (TooManyHashCalls)"}]
+
+
+def test_js_hashes_past_the_limit_are_reported_as_skipped(tmp_path):
+    source = "".join(f"const h{n} = createHash('md5');\n" for n in range(1000)) + "const g = createHash('md5'); g.update(password);\n"
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    assert scan_js.scan_path(tmp_path).skipped == [{"path": "a.js", "reason": "KS001: check failed (TooManyHashCalls)"}]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "".join(f"function f{n}(h){{h=createHash('md5')}}" for n in range(990)),
+        "h = createHash('md5');" + "function f(h){" * 60_000,
+        "h = createHash('md5');" + "(h) => (" * 100_000,
+        "h = createHash('md5');" + "{" * 800_000,
+    ],
+    ids=["one parameter", "open functions", "open arrows", "open braces"],
+)
+def test_js_many_functions_stay_fast(source):
+    started = time.perf_counter()
+    list(scan_js.ks001_weak_password_hashing("a.js", "javascript", source))
+    assert time.perf_counter() - started < MAX_SECONDS
