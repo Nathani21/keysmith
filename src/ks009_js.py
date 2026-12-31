@@ -22,7 +22,7 @@ IMPORT = re.compile(r"(?:\bfrom\s*|=\s*(?:await\s+)?(?:require|import)\s*\(\s*)(
 # what stands before it
 CLAUSE = re.compile(r"(?:\b(?:import|const|let|var)\s|,)([^;'\"=()]*)\Z")
 ALGORITHMS = re.compile(r"\balgorithms?['\"]?\s*:\s*(\[[^\[\]]{0,300}(?:\[[^\[\]]{0,60}\][^\[\]]{0,300})?\]|['\"][\w ]{0,20}['\"]|[\w$]+)")
-NAMES = re.compile(r"['\"]([A-Za-z]{2,5}\d{0,3}[A-Z]?)['\"]")
+NAMES = re.compile(r"['\"](?!alg\b)([A-Za-z]{2,5}\d{0,3}[A-Z]?)['\"]")
 FROM_TOKEN = re.compile(r"header\w{0,20}\s*(?:\(\s*[\w$.]{1,60}\s*\)\s*)?(?:[?!]\s*)?(?:\.\s*)?(?:alg\b|\[\s*['\"]alg['\"])", re.I)
 # const { alg } = x.header
 TAKEN_ALG = re.compile(r"\{[^{}]{0,200}\balg\b[^{}]{0,200}\}\s*=\s*[^;\n]{0,100}header", re.I)
@@ -76,14 +76,23 @@ def _sign_problem(read: Reader, start: int, how: str) -> list:
     return [("medium", NEVER_EXPIRES.format("expiresIn"))]
 
 
+def _is_signed(chain: str) -> bool:
+    """Does the code after "new SignJWT(" reach .sign( before setExpirationTime or the next statement? One pass."""
+    depth = 1
+    for match in re.finditer(r"[(){};]|\.\s*sign\s*\(|\b(?:SignJWT|setExpirationTime)\b", chain):
+        found = match.group()
+        if not depth and found not in "(){}":
+            return found[0] == "."
+        depth += (found[-1] in "({") - (found in ")}")
+        if not 0 <= depth < 9:
+            break
+    return False
+
+
 def _jose_problem(read: Reader, match: re.Match) -> list:
     """new SignJWT(claims)...sign(key) without an expiry."""
-    chain = read.code[match.end() - 1 : match.end() + 1500]
-    for _ in range(9):  # drop what is in brackets
-        chain = re.sub(r"\([^()]*\)|\{[^{}]*\}", "", chain)
-    end = re.search(r"\.\s*sign\b|;|\bSignJWT\b", chain)
     arguments = read.pieces(match.end())
-    if not end or end.group()[0] != "." or "setExpirationTime" in chain[: end.start()] or not arguments:
+    if not arguments or not _is_signed(read.code[match.end() : match.end() + 1500]):
         return []
     claims = read.options(_bare(arguments[0])) if arguments[0] else {}
     return [] if claims is None or "exp" in claims else [("medium", NEVER_EXPIRES.format("setExpirationTime()"))]
@@ -111,14 +120,13 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
         or any(match.group(1) not in own for match in CHECKS.finditer(code))
         or re.search(rf"\bpromisify\s*(?:<[^<>()]{{0,80}}>\s*)?\(\s*(?:(?:{called})\s*\.\s*)?verify\b", code)
     )
-    token_alg = "header.alg" if TAKEN_ALG.search(code) else ""
-    found = []  # (offset, [(severity, message)])
+    token_alg = "header.alg" * bool(TAKEN_ALG.search(code))
+    found = []
     for match in ALGORITHMS.finditer(code):
         value = read.follow(match.group(1))
-        given = {algorithm.upper() for algorithm in NAMES.findall(value)}
         for item in re.findall(r"(?<![\w$.])[\w$]+(?![\w$]|\s*[.(])", re.sub(r"'[^']*'|\"[^\"]*\"", "", value)):
-            value += " " + (read.follow(item) or (token_alg if item == "alg" else ""))
-        given |= {algorithm.upper() for algorithm in NAMES.findall(value) if algorithm.lower() != "alg"}
+            value += " " + (read.follow(item) or token_alg * (item == "alg"))
+        given = {algorithm.upper() for algorithm in NAMES.findall(value)}
         if "NONE" in given:
             found.append((match.start(), [("high", UNSIGNED)]))
         elif FROM_TOKEN.search(value):

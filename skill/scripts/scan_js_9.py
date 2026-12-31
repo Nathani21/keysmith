@@ -381,7 +381,7 @@ NODE_RSA_OLD = re.compile(r"\bencryptionScheme['\"]?\s*[:=]\s*(?:\{\s*scheme\s*:
 OLD_HASH = re.compile(r"['\"](?:RSA\W)?(?:SHA\W?1|MD5)(?:WithRSAEncryption)?['\"]", re.I)
 SIGN = re.compile(r"(?<![\w$])(?:create(Sign|Verify)|crypto\s*\.\s*(sign|verify))\s*\(")
 WEB_NAME = r"\bname['\"]?\s*:\s*['\"](?:RSASSA\WPKCS1\Wv1_5|RSA\WPSS|ECDSA)['\"]"
-WEB_HASH = r"\bhash['\"]?\s*:\s*(?:\{\s*name\s*:\s*['\"]SHA\W1['\"]\s*\}|['\"]SHA\W1['\"])"
+WEB_HASH = r"\bhash['\"]?\s*:\s*(?:\{\s*name\s*:\s*['\"]SHA\W1['\"]\s*(?:,\s*)?\}|['\"]SHA\W1['\"])"
 WEB_SIGN = re.compile(rf"{WEB_NAME}[^{{}}]{{0,200}}?{WEB_HASH}|{WEB_HASH}[^{{}}]{{0,200}}?{WEB_NAME}", re.I)
 USAGES = re.compile(r"[^{};]{0,200}\}\s*,\s*[\w$!]+\s*,\s*\[([^\[\]]{0,100})\]")
 NAMED = re.compile(r"\{([^{}]{0,300})\}\s*(?:from\s*|=\s*require\s*\(\s*)['\"](?:node\W)?crypto['\"]")
@@ -436,7 +436,7 @@ def ks010_weak_rsa(name: str, language: str, text: str) -> Iterator[Finding]:
         found += [(match.start(), _cipher_problem(read, match, old, forge)) for match in CIPHER.finditer(code)]
     signers = [(match, (match.group(1) or match.group(2)).lower()) for match in SIGN.finditer(code)]
     for names in NAMED.findall(code)[:5]:
-        for action, other in re.findall(r"\b(sign|verify)\b(?:\s*(?:as\b|:)\s*([\w$]+))?", names)[:5]:
+        for action, other in re.findall(r"(?:^|,)\s*(sign|verify)\b(?:\s*(?:as\b|:)\s*([\w$]+))?", names)[:5]:
             called = re.finditer(rf"(?<![\w$.]){re.escape(other or action)}\s*\(", code)
             signers += [(match, action) for match in called]
     for match, action in signers:

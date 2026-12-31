@@ -154,6 +154,7 @@ def test_python_look_alikes_are_not_flagged(tmp_path, source):
         ("import { SignJWT } from 'jose';\nnew SignJWT({sub: (() => { return u; })()})\n  .setProtectedHeader({alg: 'HS256'}).sign(k);", 2, "medium"),
         ("import jwt from 'jsonwebtoken';\njwt.sign.apply({}, [{sub: u}, key]);", 2, "medium"),
         ("import jwt from 'jsonwebtoken';\njwt.sign.call(null, {sub: u}, key);", 2, "medium"),
+        ("import { SignJWT } from 'jose'\nconst b = new SignJWT({ sub: u })\nb.setIssuedAt()\nawait b.sign(k)", 2, "medium"),
     ],
 )
 def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -209,6 +210,8 @@ def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
         "import jwt from 'jsonwebtoken';\njwt.sign.call(null, {sub: u}, key, { expiresIn: '1h' });",
         "import jwt from 'jsonwebtoken';\njwt.sign.apply(null, args);",
         "import jwt from 'jsonwebtoken';\njwt.sign.apply(null, [{sub: u}, key, { expiresIn: 60 }]); jwt.sign.apply(null)",
+        "import { SignJWT } from 'jose';\nconst sign = new SignJWT({sub: u}).sign;",
+        "import { SignJWT } from 'jose';\nf(new SignJWT({ sub: u })); key.sign(d)",
     ],
 )
 def test_js_look_alikes_are_not_flagged(tmp_path, source):
@@ -247,6 +250,8 @@ HOSTILE = {
     "verifiers": "verify(a) " * 50_000,
     "unpacked": "{ a } = b " * 50_000,
     "spaces after header": "const a = header" + " " * 1900 + "(x)\ny = { algorithms: a }\n",
+    "open constructors": "import { SignJWT } from 'jose'\n" + "new SignJWT(" * 80_000,
+    "open constructors and signs": "import { SignJWT } from 'jose'\n" + "new SignJWT(.sign(){}" * 45_000,
     "nested chains": "import { SignJWT } from 'jose'\n" + ("new SignJWT(" + "({" * 700 + ")") * 400,
     "chains": "new SignJWT(a)." * 30_000,
 }

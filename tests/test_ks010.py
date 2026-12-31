@@ -53,6 +53,9 @@ def found(script, filename, source, tmp_path):
         ("from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nrsa.generate_private_key(*(65537,), key_size=1024)", 3, "high"),
         ("from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nk.sign(d, ec.ECDSA(algorithm=hashes.SHA1()))", 3, "medium"),
         ("from OpenSSL import crypto\nk.generate_key(type=crypto.TYPE_RSA, bits=1024)", 2, "high"),
+        ("from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nfrom cryptography.hazmat.primitives.asymmetric import utils\nk.sign(d, ec.ECDSA(utils.Prehashed(hashes.SHA1())))", 4, "medium"),
+        ("from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nfrom cryptography.hazmat.primitives.asymmetric import utils\nk.verify(s, d, ec.ECDSA(utils.Prehashed(hashes.SHA1())))", 4, "low"),
+        ("from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nfrom cryptography.hazmat.primitives.asymmetric import padding\nk.sign(d, padding.PSS(mgf=padding.MGF1(hashes.SHA1()), salt_length=32), hashes.SHA1())", 4, "medium"),
     ],
 )
 def test_python_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -84,6 +87,9 @@ def test_python_mistakes_are_flagged(tmp_path, source, line, severity):
         "from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nk.sign(d, ec.ECDSA(algorithm=hashes.SHA256()))",
         "from OpenSSL import crypto\nk.generate_key(type=crypto.TYPE_RSA, bits=2048)",
         "from OpenSSL import crypto\nk.generate_key()",
+        "from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nfrom cryptography.hazmat.primitives.asymmetric import utils\nk.sign(d, ec.ECDSA(utils.Prehashed(hashes.SHA256())))",
+        "from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nfrom cryptography.hazmat.primitives.asymmetric import padding\nk.sign(d, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32), hashes.SHA256())",
+        "from cryptography.hazmat.primitives.asymmetric import rsa, ec\nfrom cryptography.hazmat.primitives import hashes\nfrom cryptography.hazmat.primitives.asymmetric import padding\nk.sign(d, padding.PSS(mgf=padding.MGF1(hashes.SHA1()), salt_length=32), hashes.SHA256())",
     ],
 )
 def test_python_look_alikes_are_not_flagged(tmp_path, source):
@@ -133,6 +139,8 @@ def test_python_look_alikes_are_not_flagged(tmp_path, source):
         ("const { sign } = require('node:crypto'); sign('sha1', data, privateKey)", 1, "medium"),
         ("import { createHash, verify as check } from 'crypto';\ncheck('RSA-SHA1', d, k, s)", 2, "low"),
         ("const { sign: s } = require('crypto');\ns('md5', d, k)", 2, "medium"),
+        ("subtle.importKey('spki', d, {name: 'RSA-PSS', hash: {name: 'SHA-1',}}, true, ['verify'])", 1, "low"),
+        ("import { createHash, sign } from 'node:crypto'; sign('md5', d, k)", 1, "medium"),
     ],
 )
 def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -166,6 +174,8 @@ def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
         "const a = [{ name: 'RSA-OAEP', hash: 'SHA-1' }, { name: 'RSA-PSS', hash: 'SHA-256' }]",
         "import { sign } from './payments';\nsign('MD5', params)",
         "import { sign } from 'node:crypto';\nsign('sha256', d, k); o.sign('sha1')",
+        "import { createHash as sign } from 'node:crypto'; sign('md5')",
+        "const { createHash: sign, createHmac: verify } = require('crypto'); sign('md5'); verify('sha1', k)",
     ],
 )
 def test_js_look_alikes_are_not_flagged(tmp_path, source):
@@ -209,6 +219,7 @@ PYTHON_HOSTILE = {
     "many keys": "rsa.newkeys(BITS)\n" * 30_000,
     "a big call": "key.sign(" + "a, " * 100_000 + ")\n",
     "a shared big value": "D = f(" + "a, " * 20_000 + ")\n" + "k.sign(D)\n" * 20_000,
+    "nested calls": "D = f(f(1, 2, 3), f(1, 2, 3), f(1, 2, 3))\n" + "k.sign(D, D, D)\n" * 20_000,
     "many options": "k.encrypt(" + ", ".join(f"a{n}=1" for n in range(30_000)) + ")\n",
 }
 

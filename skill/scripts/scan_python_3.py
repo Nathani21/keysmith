@@ -425,14 +425,14 @@ def _argument(call: ast.Call, position: int, name: str) -> ast.AST:
     return (named or call.args[position : position + 1] or [None])[0]
 
 
-def _given(call: ast.Call, names: dict, constants: dict) -> list:
-    paths = []
-    for arg in [*call.args, *(keyword.value for keyword in call.keywords)]:
-        known = follow(arg, constants)
-        inside = [*known.args[:3], *(item.value for item in known.keywords[:3])] if isinstance(known, ast.Call) else []
-        for part in [known or arg, *inside]:
-            part = follow(part, constants) or part
-            paths.append(full_name(part.func if isinstance(part, ast.Call) else part, names))
+def _given(call: ast.Call, names: dict, constants: dict, deep: int = 3) -> list:
+    paths, most = [], None if deep == 3 else 3
+    for arg in [*call.args[:most], *(keyword.value for keyword in call.keywords[:most])]:
+        known = follow(arg, constants) or arg
+        paths.append(full_name(known.func if isinstance(known, ast.Call) else known, names))
+        # SHA-1 inside MGF1 only spreads the padding, so it is not a weakness
+        if deep > 1 and isinstance(known, ast.Call) and not paths[-1].endswith(".MGF1"):
+            paths += _given(known, names, constants, deep - 1)
     return paths
 
 
