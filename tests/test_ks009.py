@@ -59,6 +59,8 @@ def found(script, filename, source, tmp_path):
         ("import jwt\ndata['a']['b'] = 1\njwt.encode({'sub': u}, k)", 3, "medium"),
         ("import jwt\nf()['b'] = 1\n\njwt.encode({'sub': u}, k)", 4, "medium"),
         ("import jwt\ndef a():\n    claims = {'sub': 1}\n    return jwt.encode(claims, k)\ndef b():\n    claims = {'sub': 2}\n    claims['exp'] = 1\n    return jwt.encode(claims, k)", 4, "medium"),
+        ("import jwt\nclaims = {'exp': 1}\ndef make():\n    claims = {'sub': 1}\n\n    def inner():\n        return jwt.encode(claims, k)", 7, "medium"),
+        ("import jwt\ndef a():\n    options = {'verify_signature': True}\n    return jwt.decode(t, k, algorithms=['HS256'], options=options)\ndef b():\n    options = {'verify_signature': False}; return jwt.decode(t, options=options)", 6, "medium"),
     ],
 )
 def test_python_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -96,6 +98,10 @@ def test_python_mistakes_are_flagged(tmp_path, source, line, severity):
         "import jwt\nclass Auth:\n    options = {'verify_signature': False}\nAuth.options['verify_signature'] = True\njwt.decode(t, k, algorithms=['HS256'], options=Auth.options)",
         "import jwt\nCLAIMS = {'sub': 1}\ndef a():\n    CLAIMS['exp'] = 1\ndef b():\n    return jwt.encode(CLAIMS, k)",
         "import jwt\ndef a():\n    claims = {'sub': 1}\n    def add():\n        claims['exp'] = 1\n    add()\n    return jwt.encode(claims, k)",
+        "import jwt\nclaims = {'exp': 2000000000}\ndef make():\n    class Config:\n        claims = {'sub': 1}\n    return jwt.encode(claims, k)",
+        "import jwt\ndef make(claims=None):\n    if claims is None:\n        claims = {'sub': 1}\n    return jwt.encode(claims, k)\nmake({'exp': 2000000000})",
+        "import jwt\nclaims = {'exp': 1}\ndef make(token=jwt.encode(claims, k)):\n    claims = {'sub': 1}\n    return token",
+        "import jwt\ndef make():\n    global claims\n    claims = {'sub': 1}\n    return jwt.encode(claims, k)\nclaims = {'exp': 2}",
     ],
 )
 def test_python_look_alikes_are_not_flagged(tmp_path, source):
@@ -161,6 +167,8 @@ def test_python_look_alikes_are_not_flagged(tmp_path, source):
         ("import { SignJWT } from 'jose';\nnew SignJWT({ sub: u, data: {a: {b: {c: {d: {e: {f: {g: 1}}}}}}} }).sign(k);", 2, "medium"),
         ("import { SignJWT } from 'jose';\n(new SignJWT({sub: u})).sign(k);", 2, "medium"),
         ("import { SignJWT } from 'jose';\nconst t = await (new SignJWT({sub: u})).setIssuedAt().sign(k);", 2, "medium"),
+        ("import { SignJWT } from 'jose';\nnew SignJWT({sub: 'u', type: 'SignJWT'}).sign(k);", 2, "medium"),
+        ("import { SignJWT } from 'jose';\nnew SignJWT({sub: 'u', SignJWT: 1}).sign(k);", 2, "medium"),
     ],
 )
 def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -220,6 +228,7 @@ def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
         "import { SignJWT } from 'jose';\nf(new SignJWT({ sub: u })); key.sign(d)",
         "import { SignJWT } from 'jose';\n(new SignJWT({sub: u})).setExpirationTime('1h').sign(k);",
         "import { SignJWT } from 'jose';\naddClaims(new SignJWT({ sub: u })).sign(k)",
+        "import { SignJWT } from 'jose';\naddClaims?.(new SignJWT({sub: u})).sign(k);",
     ],
 )
 def test_js_look_alikes_are_not_flagged(tmp_path, source):

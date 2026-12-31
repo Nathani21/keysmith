@@ -82,7 +82,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -136,7 +136,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -151,7 +150,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -435,7 +434,7 @@ def _check(problem: Callable, *settings: Any) -> list:
 
 
 def _scrypt(read: Reader, rest: list, sync: bool) -> list:
-    if len(rest) >= 4:  # scrypt-js: N, r, p, length
+    if len(rest) >= 4:
         return _check(scrypt_problem, *(read.number(text) for text in rest[:3]))
     if not rest:
         return []
@@ -443,7 +442,7 @@ def _scrypt(read: Reader, rest: list, sync: bool) -> list:
     if third.startswith("{"):
         options = read.options(third)
     elif not third and len(rest) == 1 and not sync:
-        return []  # Node's length or @noble/hashes options
+        return []
     elif len(rest) > 1 and not CALLBACK.match(read.follow(rest[1])):
         options = read.options(rest[1])
     if options is None:
@@ -456,7 +455,7 @@ def _problems(read: Reader, match: re.Match) -> list:
     pbkdf2, scrypt, crypto_js, bcrypt_hash, bcrypt_salt, _ = match.groups()
     arguments = read.pieces(match.end())
     if any(text.startswith("...") for text in arguments):
-        return []  # the other positions are not known
+        return []
     if bcrypt_salt:
         return _check(bcrypt_problem, read.number(arguments[0])) if arguments else []
     if len(arguments) < 2:
@@ -476,11 +475,11 @@ def _problems(read: Reader, match: re.Match) -> list:
         hash_name = options.get("hasher", "SHA256").rpartition(".")[2]
         return salt + _check(pbkdf2_problem, read.number(options["iterations"]), hash_name)
     if pbkdf2:
-        if len(rest) == 2 and read.follow(rest[1]).startswith("{"):  # @noble/hashes: hash, password, salt, { c }
+        if len(rest) == 2 and read.follow(rest[1]).startswith("{"):
             count = (read.options(rest[1]) or {}).get("c", "")
             return _salt(read, rest[0]) + _check(pbkdf2_problem, read.number(count), password)
         if len(rest) == 2 and read.number(rest[0]) is None:
-            return []  # Node or @noble/hashes: either could be the salt
+            return []
         hash_name = read.follow(rest[2]) if len(rest) > 2 else ""
         return salt + (_check(pbkdf2_problem, read.number(rest[0]), hash_name) if rest else [])
     options = read.options(second) or {}

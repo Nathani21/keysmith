@@ -82,7 +82,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -136,7 +136,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -151,7 +150,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -293,14 +292,14 @@ def must_hide_timing(name: str, uses_hmac: bool) -> bool:
         return True
     if "token" in words and (words & TOKEN_KINDS or name == "TOKEN"):
         return True
-    if words & {"password", "passwd", "passphrase"}:  # password == ADMIN_PASSWORD, not password == confirmation
+    if words & {"password", "passwd", "passphrase"}:
         return name.isupper()
     return uses_hmac and not name.isupper() and bool(words & {"signature", "sig", "hmac", "mac"})
 
 
 # ---- src/ks006_js.py ----
 
-UNSAFE = (  # {} is the operator
+UNSAFE = (
     " is compared with {}, which stops at the first difference, so the time it takes can reveal the value; "
     "use crypto.timingSafeEqual()"
 )
@@ -308,9 +307,9 @@ OPERATOR = re.compile(r"(?<![=!<>])[!=]==?(?![=>])")
 SECRET_WORD = re.compile(r"hmac|secret|token|key|passw|passphrase|sig|mac", re.I)
 NOT_NULL = re.compile(r"(?<=[\w$)\]])!(?!=)")
 GROUPED = re.compile(r"\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?)(?:\s+as\s+[\w$.]+)?\s*\)")
-MARK = re.compile(r"[()\[\]{}'\";,&|:=<>!?\n]")  # all that can end an operand, or hide its end
-MAX_SIDE = 400  # characters read on each side of a comparison
-MAX_SEARCHED = 1_000_000  # characters read per file, so hostile files stay fast
+MARK = re.compile(r"[()\[\]{}'\";,&|:=<>!?\n]")
+MAX_SIDE = 400
+MAX_SEARCHED = 1_000_000
 ASSIGNED = re.compile(
     r"\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;,(){}]{1,60})?=(?![=>])\s*|(?<![\w$.])([\w$]+)\s*=(?![=>])\s*"
 )
@@ -318,7 +317,7 @@ OTHER_NAMES = re.compile(
     r"\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>|[{\[]([^{}\[\]]{0,300})[}\]]\s*=(?![=>])"
 )
 CONTROL = re.compile(r"\b(?:if|for|while|switch)\s*\Z")
-PREFIX = re.compile(r"\A\s*(?:(?:'[^']*'|\"[^\"]*\"|[\w$.]+)\s*\+\s*)+")  # 'sha256=' + ...
+PREFIX = re.compile(r"\A\s*(?:(?:'[^']*'|\"[^\"]*\"|[\w$.]+)\s*\+\s*)+")
 MAKES_MAC = re.compile(r"(?:[\w$]+\s*\.\s*)?(?:createHmac|Hmac(?:MD5|SHA\d+|RIPEMD160))\s*\(")
 SAME_VALUE = re.compile(
     r"\s*(?:\?\s*)?\.\s*(?:toString|trim|toLowerCase|toUpperCase|digest|slice|replace|update)\s*\([^()]*\)\s*\Z"
@@ -336,7 +335,7 @@ def _side(code: str, start: int, step: int) -> str:
     depth, end, quoted = 0, len(window), ""
     for match in MARK.finditer(window):
         char, offset = match.group(), match.start()
-        after = start + offset * step + 1  # what follows this character in the file
+        after = start + offset * step + 1
         if quoted:
             quoted = "" if char == quoted else quoted
             continue
@@ -349,7 +348,6 @@ def _side(code: str, start: int, step: int) -> str:
         elif depth:
             continue
         elif char == "\n":
-            # without semicolons a line end closes the operand, unless the next line goes on with .method()
             if not window[:offset].strip() or code[after : after + MAX_SIDE].lstrip().startswith((".", "?.")):
                 continue
             depth = -1
@@ -362,7 +360,7 @@ def _side(code: str, start: int, step: int) -> str:
             break
     i = start + end * step
     if step < 0 and code[i : i + 1] == "!" and i >= 0:
-        return ""  # !apiKey is true or false, not the key
+        return ""
     side = code[start:i] if step > 0 else code[i + 1 : start + 1]
     return re.sub(r"\A\s*(?:return|await|case)\b", "", side)
 
@@ -379,7 +377,7 @@ def _names(side: str) -> list:
     quoted = NAMED_IN_QUOTES.search(side)
     if quoted:
         return [quoted.group(2)]
-    if side[:1] in ("'", '"'):  # a template literal: its ${...} are in round brackets here
+    if side[:1] in ("'", '"'):
         return [name for part in re.findall(r"\(([^()]*)\)", side) for name in re.findall(r"([\w$]+)!?\s*\Z", part)]
     return re.findall(r"([\w$]+)\s*\Z", side)
 
@@ -423,7 +421,6 @@ def ks006_timing(name: str, language: str, text: str) -> Iterator[Finding]:
     bindings = _bindings(code) if uses_hmac else {}
     macs = {name for name, given in bindings.items() if any(is_mac for _, is_mac in given)}
     lines, starts = line_index(text)
-    # only comparisons near a word that matters are read
     names = re.finditer(r"[\w$]+", code)
     words = [match.start() for match in names if match.group() in macs or SECRET_WORD.search(match.group())]
     reported, searched = set(), 0
@@ -439,7 +436,7 @@ def ks006_timing(name: str, language: str, text: str) -> Iterator[Finding]:
             continue
         made_here = [_is_mac(side, bindings, match.start()) for side in (left, right)]
         if all(made_here):
-            continue  # making an HMAC of both values first is a safe way to compare them
+            continue
         if any(made_here):
             what = "an HMAC"
         elif _is_constant(left) or _is_constant(right):

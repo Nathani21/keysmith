@@ -84,7 +84,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -138,7 +138,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -153,7 +152,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -294,14 +293,14 @@ def must_hide_timing(name: str, uses_hmac: bool) -> bool:
         return True
     if "token" in words and (words & TOKEN_KINDS or name == "TOKEN"):
         return True
-    if words & {"password", "passwd", "passphrase"}:  # password == ADMIN_PASSWORD, not password == confirmation
+    if words & {"password", "passwd", "passphrase"}:
         return name.isupper()
     return uses_hmac and not name.isupper() and bool(words & {"signature", "sig", "hmac", "mac"})
 
 
 # ---- src/ks006_python.py ----
 
-UNSAFE = (  # {} is the operator
+UNSAFE = (
     " is compared with {}, which stops at the first difference, so the time it takes can reveal the value; "
     "use hmac.compare_digest()"
 )
@@ -322,7 +321,7 @@ def _parts(node: ast.AST) -> list:
             if called in SAME_VALUE and isinstance(node.func, ast.Attribute):
                 stack.append(node.func.value)
                 if isinstance(node.func.value, ast.Name) and node.args:
-                    found.append(node)  # hmac.digest(key, ...) is a call to the module
+                    found.append(node)
                 continue
             if called in WRAPPERS and node.args:
                 stack.append(node.args[0])
@@ -361,7 +360,7 @@ def _path(node: ast.AST, owners: dict) -> str:
 
 def _owners(nodes: list) -> dict:
     owners = {}
-    for number, node in enumerate(nodes):  # outer classes come first
+    for number, node in enumerate(nodes):
         if isinstance(node, ast.ClassDef):
             owners.update((id(inner), number) for inner in ast.walk(node))
     return owners
@@ -374,7 +373,6 @@ def _is_mac(node: ast.AST, names: dict, owners: dict, bindings: dict, where: tup
         if isinstance(part, (ast.Name, ast.Attribute)):
             given = bindings.get(_path(part, owners), [])
             before = bisect.bisect_left(given, (where, False))
-            # the last value given above; self.mac may also be given in a method further down
             if before and given[before - 1][1] or not before and isinstance(part, ast.Attribute) and any(
                 is_mac for _, is_mac in given
             ):
@@ -383,15 +381,15 @@ def _is_mac(node: ast.AST, names: dict, owners: dict, bindings: dict, where: tup
 
 
 def _bindings(nodes: list, names: dict, owners: dict) -> dict:
-    given, assigned = [], set()  # (position, order, name or target, value), ids of targets with a known value
+    given, assigned = [], set()
     for node in nodes:
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.AugAssign)):
             value = node.value
-            if isinstance(node, ast.AugAssign):  # e += x is e = e + x
+            if isinstance(node, ast.AugAssign):
                 value = ast.copy_location(ast.BinOp(node.target, ast.Add(), value), node)
             for target in getattr(node, "targets", None) or [node.target]:
                 assigned.add(id(target))
-                if value:  # "e: bytes" alone gives nothing
+                if value:
                     given.append(((node.end_lineno, node.end_col_offset), 1, target, value))
         elif isinstance(node, ast.arg):
             given.append(((node.lineno, node.col_offset), 0, node.arg, None))
@@ -446,7 +444,7 @@ def ks006_timing(name: str, language: str, text: str) -> Iterator[Finding]:
             where = node.lineno, node.col_offset
             made_here = [_is_mac(side, names, owners, bindings, where) for side in (left, right)]
             if all(made_here):
-                continue  # making an HMAC of both values first is a safe way to compare them
+                continue
             if any(made_here):
                 what = "an HMAC"
             elif _is_constant(left) or _is_constant(right):

@@ -15,7 +15,7 @@ The latest score is in [RESULTS.md](RESULTS.md).
 
 - A planted mistake ends in a marker, such as `# BAD KS001`.
 - A finding for the same rule within two lines of the marker counts as found, because one statement can take several lines. One finding counts for one mistake.
-- A finding anywhere else is a false alarm.
+- Every other finding is a false alarm, also one that sits next to a planted mistake.
 - Planted mistakes that the scanner cannot find stay in the app and count as missed. Each guide in `skill/references/` lists what its rule misses, and the agent looks for those by hand.
 
 ## How far to trust it

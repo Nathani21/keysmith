@@ -82,7 +82,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -136,7 +136,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -151,7 +150,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -347,6 +346,50 @@ class Reader:
         return found or None
 
 
+# ---- src/js_scopes.py ----
+
+FUNCTION_START = re.compile(
+    r"(?:\b(if|while|switch|for|catch|with)\s{0,9})?\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
+)
+BODY_MARK = re.compile(r"[()\[\]{},;\n]")
+MAX_BODY = 5000
+MAX_BODIES = 1000
+
+
+def _body_end(code: str, start: int) -> int:
+    is_block = code[start - 1] == "{"
+    if not is_block:
+        start = re.compile(r"\s*").match(code, start).end()
+    depth = int(is_block)
+    for match in BODY_MARK.finditer(code, start, start + MAX_BODY):
+        mark = match.group()
+        if not depth and mark in ",;\n":
+            return match.start()
+        depth += (mark in "([{") - (mark in ")]}")
+        if depth < is_block:
+            return match.start()
+    return start + MAX_BODY
+
+
+def hidden_parts(code: str, names: set) -> dict:
+    hidden, count = {}, 0
+    for match in FUNCTION_START.finditer(code):
+        keyword, listed, alone = match.groups()
+        if keyword:
+            continue
+        words = [re.match(r"[\s{\[.]*([\w$]*)", part).group(1) for part in (alone or listed).split(",")]
+        for name in names.intersection(words):
+            count += 1
+            if count > MAX_BODIES:
+                return hidden
+            hidden.setdefault(name, []).append((match.end(), _body_end(code, match.end())))
+    return hidden
+
+
+def is_hidden(hidden: dict, name: str, offset: int) -> bool:
+    return any(start <= offset < end for start, end in hidden.get(name, ()))
+
+
 # ---- src/skipped_paths.py ----
 
 TEST_FILE = re.compile(
@@ -410,11 +453,10 @@ def _node_problem(read: Reader, start: int) -> list:
 def _cipher_problem(read: Reader, match: re.Match, old: set, forge: bool) -> list:
     arguments = read.pieces(match.end())
     if len(arguments) > 1 and not arguments[-1]:
-        arguments.pop()  # encrypt(data,)
+        arguments.pop()
     if len(arguments) > 1:
         scheme = read.follow(arguments[1]).strip("'\"").upper()
         return [("medium", OLD_PADDING)] if re.fullmatch(r"RSAES\WPKCS1\WV1_5", scheme) else []
-    # both use PKCS#1 v1.5 when no scheme is given
     is_old = match.group(1) in old or forge and re.search(r"(?:pub|priv)\w*key$", match.group(1), re.I)
     return [("medium", OLD_PADDING)] if arguments and arguments[0] and is_old else []
 
@@ -428,7 +470,7 @@ def ks010_weak_rsa(name: str, language: str, text: str) -> Iterator[Finding]:
     code = plain_js(text)
     read, forge = Reader(code), "forge" in code
     old = {match.group(1) for match in JSENCRYPT.finditer(code)}
-    found = []  # (offset, [(severity, message)])
+    found = []
     for match in SIZE.finditer(code):
         found.append((match.start(), key_problem(_size(read, (read.pieces(match.end(), one_value=True) or [""])[0]))))
     found += [(match.start(), _make_problem(read, match.end())) for match in MAKE.finditer(code)]
@@ -437,15 +479,15 @@ def ks010_weak_rsa(name: str, language: str, text: str) -> Iterator[Finding]:
     if old or forge:
         found += [(match.start(), _cipher_problem(read, match, old, forge)) for match in CIPHER.finditer(code)]
     signers = [(match, (match.group(1) or match.group(2)).lower()) for match in SIGN.finditer(code)]
-    # function f(sign) { sign("md5") } does not call the imported sign
-    parameters = " ".join(f"{given} {alone}" for word, given, alone in PARAMETERS.findall(code) if not word)
-    hidden = set(re.findall(r"[\w$]+", parameters))
+    imported = {}
     for names in NAMED.findall(code)[:5]:
         for action, other in re.findall(r"(?:^|,)\s*(sign|verify)\b(?:\s*(?:as\b|:)\s*([\w$]+))?", names)[:5]:
-            if (other or action) in hidden:
-                continue
-            called = re.finditer(rf"(?<![\w$.]){re.escape(other or action)}\s*\(", code)
-            signers += [(match, action) for match in called]
+            imported[other or action] = action
+    hidden = hidden_parts(code, set(imported)) if imported else {}
+    for local, action in imported.items():
+        for match in re.finditer(rf"(?<![\w$.]){re.escape(local)}\s*\(", code):
+            if not is_hidden(hidden, local, match.start()):
+                signers.append((match, action))
     for match, action in signers:
         if OLD_HASH.fullmatch(read.follow((read.pieces(match.end()) or [""])[0])):
             found.append((match.start(), [("low" if action == "verify" else "medium", OLD_SIGNATURE)]))

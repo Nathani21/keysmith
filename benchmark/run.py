@@ -52,18 +52,16 @@ def scan(app: Path = APP) -> dict:
 
 
 def compare(marks: dict, findings: dict) -> tuple:
-    """(missed, false alarms). Each finding accounts for one planted mistake, the nearest one.
-
-    A second finding next to a planted mistake is neither found nor a false alarm.
-    """
-    missed, unused = dict(marks), dict(findings)
-    for step in sorted(range(-NEAR, NEAR + 1), key=abs):  # the same line first
-        for rule, path, line in marks:
-            place = rule, path, line + step
-            if (rule, path, line) in missed and place in unused:
-                del missed[rule, path, line], unused[place]
-    near = {(rule, path, line + step) for rule, path, line in marks for step in range(-NEAR, NEAR + 1)}
-    return missed, {place: code for place, code in unused.items() if place not in near}
+    """(missed, false alarms). Each finding accounts for one planted mistake; any other finding is a false alarm."""
+    missed = {place: code for place, code in marks.items() if place not in findings}
+    alarms = {place: code for place, code in findings.items() if place not in marks}
+    # Then the lines next to it, from the top: the first free finding in reach leaves the most for later marks.
+    for rule, path, line in sorted(missed):
+        for near in range(line - NEAR, line + NEAR + 1):
+            if (rule, path, near) in alarms:
+                del missed[rule, path, line], alarms[rule, path, near]
+                break
+    return missed, alarms
 
 
 def table(marks: dict, missed: dict, alarms: dict) -> str:

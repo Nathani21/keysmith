@@ -83,7 +83,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -137,7 +137,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -152,7 +151,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -266,7 +265,7 @@ def constants_in(tree: ast.Module) -> dict:
         give(f"{owner}.{path}" if owner else values.get(id(target)) or path, value)
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):  # names in a class body belong to the class
+        if isinstance(node, ast.ClassDef):
             for inner in ast.walk(node):
                 if isinstance(inner, ast.Attribute) and getattr(inner.value, "id", "") in ("self", "cls"):
                     values[id(inner)] = f"{node.name}.{inner.attr}"
@@ -279,7 +278,7 @@ def constants_in(tree: ast.Module) -> dict:
                 if isinstance(target, (ast.Name, ast.Attribute)):
                     give_target(target, node.value)
         elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store) and id(node) not in known:
-            give_target(node, None)  # a loop, "a, b = ...", "a += 1", "with ... as a"
+            give_target(node, None)
         elif isinstance(node, ast.arguments):
             names = [arg.arg for arg in [*node.posonlyargs, *node.args]]
             defaults = [None] * (len(names) - len(node.defaults)) + node.defaults
@@ -368,12 +367,11 @@ def ks003_weak_ciphers(name: str, language: str, text: str) -> Iterator[Finding]
     tree = parse_python(text)
     names = imported_names(tree)
     lines, _ = line_index(text)
-    problems = {}  # line -> (severity, message)
+    problems = {}
     stack = [tree]
     while stack:
         node = stack.pop()
         if isinstance(node, ast.Compare):
-            # if mode == AES.MODE_ECB: raise ... names the constant without using it
             for operand in [node.left, *node.comparators]:
                 parts = operand.elts if isinstance(operand, (ast.Tuple, ast.List, ast.Set)) else [operand]
                 stack.extend(part for part in parts if not ECB_CONSTANT.fullmatch(full_name(part, names)))
@@ -430,7 +428,6 @@ def _given(call: ast.Call, names: dict, constants: dict, deep: int = 3) -> list:
     for arg in [*call.args[:most], *(keyword.value for keyword in call.keywords[:most])]:
         known = follow(arg, constants) or arg
         paths.append(full_name(known.func if isinstance(known, ast.Call) else known, names))
-        # SHA-1 inside MGF1 only spreads the padding, so it is not a weakness
         if deep > 1 and isinstance(known, ast.Call) and not paths[-1].endswith(".MGF1"):
             paths += _given(known, names, constants, deep - 1)
     return paths
@@ -447,7 +444,7 @@ def _call_problem(call: ast.Call, names: dict, constants: dict) -> list:
         given = follow(_argument(call, 2, "hash_method"), constants)
         return [("medium", OLD_SIGNATURE)] if getattr(given, "value", "") in ("SHA-1", "MD5") else []
     action = getattr(call.func, "attr", "")
-    if action == "generate_key":  # pyOpenSSL: key.generate_key(crypto.TYPE_RSA, 1024)
+    if action == "generate_key":
         if re.fullmatch(r"OpenSSL\.crypto\.TYPE_[RD]SA", full_name(_argument(call, 0, "type"), names)):
             return key_problem(_number(_argument(call, 1, "bits"), constants))
     if action in ("encrypt", "decrypt") and any(map(OLD_PADDING_CALL.fullmatch, _given(call, names, constants))):

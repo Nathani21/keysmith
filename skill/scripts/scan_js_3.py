@@ -82,7 +82,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -136,7 +136,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -151,7 +150,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -411,10 +410,10 @@ def ks004_repeated_iv(name: str, language: str, text: str) -> Iterator[Finding]:
     if language not in ("javascript", "typescript") or not USES_CIPHERS.search(text):
         return
     code = plain_js(text)
-    if not USES_CIPHERS.search(code):  # only named in a comment
+    if not USES_CIPHERS.search(code):
         return
     lines, starts = line_index(text)
-    problems = {}  # line -> message
+    problems = {}
     stored = [match for match in STORED.finditer(code) if _is_iv(match.group(1))]
     fixed_at = {match.start() for match in stored if match.group("fixed")}
     blocks = _find_blocks(code)
@@ -427,7 +426,7 @@ def ks004_repeated_iv(name: str, language: str, text: str) -> Iterator[Finding]:
             if DECLARED.search(code[max(0, match.start() - 10) : match.start()]):
                 block = _block_around(blocks, block_starts, match.start())
             place = variable, block
-            if match.group("sign") == ":":  # { iv: Buffer.alloc(16) } cannot change
+            if match.group("sign") == ":":
                 problems[line] = FIXED_IV
                 continue
             if place not in changes:

@@ -84,7 +84,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -138,7 +138,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -153,7 +152,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -332,7 +331,6 @@ def _new_algorithm(call: ast.Call) -> tuple:
             data.append(keyword.value)
     if isinstance(name_node, ast.Constant) and isinstance(name_node.value, str):
         algo = name_node.value.lower()
-        # 'SHA-256' -> sha256, 'sha3-256' -> sha3_256
         algo = algo.replace("-", "_") if algo.startswith("sha3") else algo.replace("-", "")
         if algo in FAST_HASHES:
             return algo, data
@@ -357,7 +355,6 @@ def _python_hash_call(call: ast.Call, env: dict) -> tuple:
                 return _new_algorithm(call)
         if func.attr == "new":
             owner_name = owner.id if isinstance(owner, ast.Name) else getattr(owner, "attr", "")
-            # pycryptodome modules: Crypto.Hash.SHA256.new(data), BLAKE2b.new(data=...)
             if owner_name[:1].isupper() and owner_name.lower() in FAST_HASHES:
                 return owner_name.lower(), data
     return None, []
@@ -372,7 +369,7 @@ def _assigned_names(node: ast.AST) -> list:
     elif isinstance(node, ast.withitem):
         targets = [node.optional_vars]
     elif isinstance(node, (ast.AugAssign, ast.NamedExpr)) or (
-        isinstance(node, ast.AnnAssign) and node.value is not None  # "h: T" binds nothing
+        isinstance(node, ast.AnnAssign) and node.value is not None
     ):
         targets = [node.target]
     return _target_names(targets)
@@ -402,7 +399,7 @@ def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, lines: list)
         for arg in params.posonlyargs + params.args + params.kwonlyargs + [params.vararg, params.kwarg]:
             if arg is not None:
                 env.pop(arg.arg, None)
-    events = []  # (position, kind, tie-break, node, hidden names)
+    events = []
     for node, hidden in _scope_nodes(scope):
         if isinstance(node, ast.Call):
             events.append(((node.lineno, node.col_offset), CALL, (), node, hidden))
@@ -413,8 +410,6 @@ def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, lines: list)
         elif isinstance(node, (ast.Import, ast.ImportFrom)) or _assigned_names(node):
             place = getattr(node, "optional_vars", None) or getattr(node, "type", None) or node
             events.append((_end(place), BIND, (), node, hidden))
-    # What each open loop's variables were before it. The loop may run zero times,
-    # so they come back after the body, unless the body itself rebinds the name.
     loops = []
     for _, kind, _, node, hidden in sorted(events, key=lambda e: e[:3]):
         if kind == LOOP_START:
@@ -424,7 +419,7 @@ def _python_ks001_scope(scope: ast.AST, inherited: dict, name: str, lines: list)
         if kind == LOOP_END:
             env.update(loops.pop())
             continue
-        visible = ChainMap(hidden, env)  # hidden names read as None, without copying env
+        visible = ChainMap(hidden, env)
         if kind == BIND:
             bindings = _import_bindings(node)
             if not bindings:

@@ -115,17 +115,17 @@ def test_build_rejects_clashing_names(tmp_path, monkeypatch):
         build.check_unique_names("scan_x.py", ["one", "two"])
 
 
-def test_build_drops_docstrings_src_imports_and_top_level_comments(tmp_path, monkeypatch):
+def test_build_drops_docstrings_src_imports_and_comments(tmp_path, monkeypatch):
     (tmp_path / "core.py").write_text("X = 1\n", encoding="utf-8")
     (tmp_path / "mod.py").write_text(
-        '"""Module docstring."""\n\nimport re\nfrom core import X\n\n# a comment\nY = X  # why\nT = """\n# text\n"""\n',
+        '"""Module docstring."""\n\nimport re\nfrom core import X\n\n# a comment\nY = X  # why\nT = """\n# text\n"""\nU = "# not a comment"  # one\n\n\ndef f():\n    # inside\n    return 1\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(build, "SRC", tmp_path)
     plain, froms, body = build.split_module("mod")
     assert plain == {"import re"}
     assert froms == {}
-    assert body == 'Y = X  # why\nT = """\n# text\n"""'
+    assert body == 'Y = X\nT = """\n# text\n"""\nU = "# not a comment"\n\n\ndef f():\n    return 1'
 
 
 def test_build_drops_function_docstrings_but_keeps_the_code(tmp_path, monkeypatch):
@@ -138,7 +138,7 @@ def test_build_drops_function_docstrings_but_keeps_the_code(tmp_path, monkeypatc
     monkeypatch.setattr(build, "SRC", tmp_path)
     _, _, body = build.split_module("mod")
     assert body == (
-        'def f(x):\n    # why\n    return x\n\n\n'
+        'def f(x):\n    return x\n\n\n'
         'def g():\n    """Only a docstring."""\n\n\n'
         'def h():\n    """One line."""; return 1'
     )

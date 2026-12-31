@@ -83,7 +83,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -137,7 +137,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -152,7 +151,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -314,7 +313,7 @@ def _attributes(owner: ast.ClassDef) -> dict:
     return values
 
 
-MAX_STEPS = 100  # followed from one value to the next
+MAX_STEPS = 100
 
 
 def _values_of(node: ast.AST, scopes: list, attributes: dict) -> tuple:
@@ -344,7 +343,7 @@ def _find_fixed(node: ast.AST, scopes: list, attributes: dict, seen: dict, steps
         return True
     if isinstance(node, (ast.Name, ast.Attribute)):
         values, depth = _values_of(node, scopes, attributes)
-        outer = scopes[: len(scopes) - depth]  # a value is worked out where it was assigned
+        outer = scopes[: len(scopes) - depth]
         return bool(values) and all(_is_fixed(value, outer, attributes, seen, steps) for value in values)
     if isinstance(node, ast.Call):
         if _called(node) not in FIXED_CALLS:
@@ -410,12 +409,12 @@ def ks004_repeated_iv(name: str, language: str, text: str) -> Iterator[Finding]:
     tree = parse_python(text)
     names = imported_names(tree)
     aead, seen = _aead_names(tree, names), {}
-    defaults = set()  # default arguments, which Python works out only once
+    defaults = set()
     for node in ast.walk(tree):
         if isinstance(node, FUNCTIONS):
             defaults.update(id(value) for value in node.args.defaults + node.args.kw_defaults if value)
     lines, _ = line_index(text)
-    problems = {}  # line -> message
+    problems = {}
     stack = [(tree, [_bindings(tree)], {})]
     while stack:
         node, scopes, attributes = stack.pop()
@@ -426,7 +425,6 @@ def ks004_repeated_iv(name: str, language: str, text: str) -> Iterator[Finding]:
         iv = _iv_argument(node, names, aead) if isinstance(node, ast.Call) else None
         if iv is not None:
             values, depth = _values_of(iv, scopes, attributes)
-            # Point at the one place that needs to change: the assignment, if there is one.
             line = values[0].lineno if len(values) == 1 and values[0] is not None else iv.lineno
             once = len(values) == 1 and id(values[0]) in defaults
             if _is_fixed(iv, scopes, attributes, seen):

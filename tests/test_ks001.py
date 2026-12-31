@@ -474,6 +474,10 @@ def test_many_declarations_stay_fast():
         ("const h = crypto.createHash('sha256');\nh.update(salt);\nh.update(password);", 1),
         ("let hash = createHash('md5')\nhash.update(user.password)", 1),
         ("createHash('sha256').update(salt).update(password).digest('hex')", 1),
+        ("const h =\n createHash('sha256').update(password);\nh.update(password);", 2),
+        ("const h = createHash('md5');\nconst f = (h) => h.update(file);\nh.update(password);", 1),
+        ("let h;\nif (old) { h = createHash('md5'); }\nh.update(password);", 2),
+        ("const h: Hash = createHash('md5');\nif (salt) { h.update(salt); }\nh.update(password);", 1),
         ("const h = createHash('sha256');\nh.update(file);\nconst x = 1;\nconst g = createHash('md5');\ng.update(pwd);", 4),
     ],
 )
@@ -489,6 +493,10 @@ def test_js_hash_updated_later_is_flagged(tmp_path, source, line):
         "const h = createHash('sha256');\nh.update(file);\nh = createHmac('sha256', k);\nh.digest(password);",
         "createHash('sha256').update(file).digest('hex'); db.update(password)",
         "db.update(password);\nconst db = createHash('md5');",
+        "let h = createHash('sha256');\nh.update(file);\nh = createHmac('sha256', key);\nh.update(password);",
+        "function checksum(file) {\n  const h = createHash('sha256');\n  h.update(file);\n}\nfunction updateUser(h, password) {\n  h.update(password);\n}",
+        "const h = createHash('sha256');\nh.update(file);\nconst save = (h, password) => h.update(password);",
+        "function a() { const h = createHash('md5'); h.update(file); }\nh.update(password);",
     ],
 )
 def test_js_other_updates_are_not_flagged(tmp_path, source):
@@ -497,5 +505,14 @@ def test_js_other_updates_are_not_flagged(tmp_path, source):
 
 def test_js_many_open_hash_calls_stay_fast():
     started = time.perf_counter()
-    list(scan_js.ks001_weak_password_hashing("a.js", "javascript", "createHash('md5').update(" * 36_000))
+    with pytest.raises(scan_js.TooManyHashCalls):
+        list(scan_js.ks001_weak_password_hashing("a.js", "javascript", "createHash('md5').update(" * 36_000))
     assert time.perf_counter() - started < MAX_SECONDS
+
+
+def test_js_file_with_too_many_hash_calls_is_listed_as_skipped(tmp_path):
+    unit = "sha256(" * 4 + repr("a" * 1400) + ")" * 4 + ";\n"
+    (tmp_path / "a.js").write_text("md5(password);\n" + unit * 600 + "md5(password);\n", encoding="utf-8")
+    result = scan_js.scan_path(tmp_path)
+    assert [found.line for found in result.findings if found.rule == "KS001"] == [1]
+    assert result.skipped == [{"path": "a.js", "reason": "KS001: check failed (TooManyHashCalls)"}]

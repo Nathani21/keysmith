@@ -6,7 +6,8 @@ from typing import Iterator
 
 from core import Finding, line_index, rule, snippet_at
 from js_mask import plain_js
-from js_values import PARAMETERS, Reader
+from js_scopes import hidden_parts, is_hidden
+from js_values import Reader
 from rsa_problems import NO_PADDING, OLD_PADDING, OLD_SIGNATURE, key_problem
 from skipped_paths import TEST_FILE
 
@@ -85,15 +86,15 @@ def ks010_weak_rsa(name: str, language: str, text: str) -> Iterator[Finding]:
     if old or forge:
         found += [(match.start(), _cipher_problem(read, match, old, forge)) for match in CIPHER.finditer(code)]
     signers = [(match, (match.group(1) or match.group(2)).lower()) for match in SIGN.finditer(code)]
-    # function f(sign) { sign("md5") } does not call the imported sign
-    parameters = " ".join(f"{given} {alone}" for word, given, alone in PARAMETERS.findall(code) if not word)
-    hidden = set(re.findall(r"[\w$]+", parameters))
+    imported = {}  # local name -> sign or verify
     for names in NAMED.findall(code)[:5]:
         for action, other in re.findall(r"(?:^|,)\s*(sign|verify)\b(?:\s*(?:as\b|:)\s*([\w$]+))?", names)[:5]:
-            if (other or action) in hidden:
-                continue
-            called = re.finditer(rf"(?<![\w$.]){re.escape(other or action)}\s*\(", code)
-            signers += [(match, action) for match in called]
+            imported[other or action] = action
+    hidden = hidden_parts(code, set(imported)) if imported else {}
+    for local, action in imported.items():
+        for match in re.finditer(rf"(?<![\w$.]){re.escape(local)}\s*\(", code):
+            if not is_hidden(hidden, local, match.start()):  # not function f(sign) { sign("md5") }
+                signers.append((match, action))
     for match, action in signers:
         if OLD_HASH.fullmatch(read.follow((read.pieces(match.end()) or [""])[0])):
             found.append((match.start(), [("low" if action == "verify" else "medium", OLD_SIGNATURE)]))

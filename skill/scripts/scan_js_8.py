@@ -82,7 +82,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -136,7 +136,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -151,7 +150,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -417,11 +416,11 @@ def _sign_problem(read: Reader, start: int, how: str) -> list:
 
 
 def _is_signed(code: str, start: int, end: int) -> bool:
-    grouped = re.search(r"(?:^|[^\w$ )\]]|\b(?:await|return)) *\( *new \Z", code[max(0, start - 40) : start])
+    grouped = re.search(r"(?:^|[^\w$ )\].]|\b(?:await|return)) *\( *new \Z", code[max(0, start - 40) : start])
     depth = 1
-    for match in re.finditer(r"[(){};]|\.\s*sign\s*\(|\b(?:SignJWT|setExpirationTime)\b", code[end : end + 1500]):
+    for match in re.finditer(r"[(){};]|\.\s*sign\s*\(|\bnew\s+(?:\w+\.)?SignJWT\b|\bsetExpirationTime\b", code[end : end + 1500]):
         found = match.group()
-        if found == "SignJWT" or not depth and found not in "(){}":
+        if found[0] == "n" or not depth and found not in "(){}":
             return found[0] == "."
         depth += (found[-1] in "({") - (found in ")}")
         if depth < 0 and not grouped:

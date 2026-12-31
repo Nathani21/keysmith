@@ -82,7 +82,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -136,7 +136,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -151,7 +150,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -291,7 +290,6 @@ def masked(line: str, secrets: list) -> str:
 
     def hide(match):
         before, quote, value, close = match.groups()
-        # getenv("SECRET_KEY"), config["password"], and what is covered already
         if not value or before and re.fullmatch(r"[A-Za-z_]{1,40}", value) or re.fullmatch(r".{0,4}\*{4}", value):
             return match.group()
         return f"{before or ''}{quote}{_cover(value)}{close}"
@@ -301,7 +299,6 @@ def masked(line: str, secrets: list) -> str:
     line = snippet_at([line], 1)
     literal = r"(\bget(?:env)?\(\s*|\w\[\s*)?(\"\"\"|'''|[\"'`])((?:\\.|(?!\2).)*)(\2|\Z)"
     line = re.sub(r"(://[^\s:@/]*:)[^\s@]+@", r"\1****@", re.sub(literal, hide, line))
-    # and long keys outside quotes: in comments, or on a later line of a long string
     return re.sub(r"(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])([\w+/=-]{4})[\w+/=-]{16,}", r"\1****", line)
 
 
@@ -310,7 +307,7 @@ def secret_findings(path: str, lines: list, found: list) -> Iterator[Finding]:
     for line, severity, message, secret in found:
         by_line.setdefault(line, []).append((severity, message, secret))
     for line, problems in sorted(by_line.items()):
-        severity, message, _ = min(problems, key=lambda problem: problem[0])  # critical, high, medium
+        severity, message, _ = min(problems, key=lambda problem: problem[0])
         snippet = masked(lines[line - 1], [secret for _, _, secret in problems])
         yield Finding("KS005", severity, path, line, message, snippet)
 
@@ -334,7 +331,7 @@ wrong forgot reset expired fake dummy example
 
 def names_a_secret(name: str) -> bool:
     parts = name_parts(name)
-    if set(parts) & ABOUT_A_SECRET or "pass" in parts[:-1]:  # pass_through, but db_pass
+    if set(parts) & ABOUT_A_SECRET or "pass" in parts[:-1]:
         return False
     return bool(set(parts) & SECRETS or ("key" in parts and set(parts) & KEY_KINDS))
 
@@ -344,9 +341,7 @@ def is_secret_value(name: str, value: str) -> bool:
         return False
     words = set(name_parts(name))
     if re.search(r"[A-Za-z]", value) and re.search(r"\d", value):
-        # oauth2_client.credentials is a name; keys are long and mixed
         return bool(words & PASSWORDS) or len(value) >= 16 and not re.fullmatch(r"[A-Za-z]+\d?(?:[._:-][A-Za-z]+\d?)*", value)
-    # supersecretkey is a secret; access_token and invalidPassword are names
     plain = value.isalpha() and (value.islower() or value.isupper())
     return bool(plain and words & (PASSWORDS | {"secret"}) and value.lower() not in name.lower())
 
@@ -380,7 +375,7 @@ KEY_VALUE = re.compile(
 PROTOCOL_LABEL = re.compile(r"WebAppData|Bitcoin seed|ed25519 seed|mnemonic|.*PUBLIC KEY", re.S)
 ASSIGNED = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::[^=;,(){}]{1,60})?=(?![=>])\s*")
 PARAMETERS = re.compile(r"(?<!\bif )(?<!\bif)\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>")
-MAX_SEARCHED = 300_000  # brackets and commas read per file, so hostile files stay fast
+MAX_SEARCHED = 300_000
 
 
 def _string_at(code: str, text: str, offset: int) -> str:
@@ -424,7 +419,7 @@ def ks005_hardcoded_secret(name: str, language: str, text: str) -> Iterator[Find
     if language not in ("javascript", "typescript") or TEST_FILE.search(name):
         return
     lines, starts = line_index(text)
-    found = []  # (line, severity, message, secret)
+    found = []
 
     def add(severity, message, offset):
         found.append((bisect.bisect_right(starts, offset), severity, message, _string_at(code, text, offset)))

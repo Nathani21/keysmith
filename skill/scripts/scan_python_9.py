@@ -83,7 +83,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -137,7 +137,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -152,7 +151,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -266,7 +265,7 @@ def constants_in(tree: ast.Module) -> dict:
         give(f"{owner}.{path}" if owner else values.get(id(target)) or path, value)
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):  # names in a class body belong to the class
+        if isinstance(node, ast.ClassDef):
             for inner in ast.walk(node):
                 if isinstance(inner, ast.Attribute) and getattr(inner.value, "id", "") in ("self", "cls"):
                     values[id(inner)] = f"{node.name}.{inner.attr}"
@@ -279,7 +278,7 @@ def constants_in(tree: ast.Module) -> dict:
                 if isinstance(target, (ast.Name, ast.Attribute)):
                     give_target(target, node.value)
         elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store) and id(node) not in known:
-            give_target(node, None)  # a loop, "a, b = ...", "a += 1", "with ... as a"
+            give_target(node, None)
         elif isinstance(node, ast.arguments):
             names = [arg.arg for arg in [*node.posonlyargs, *node.args]]
             defaults = [None] * (len(names) - len(node.defaults)) + node.defaults
@@ -296,6 +295,63 @@ def follow(node: ast.AST, constants: dict, stop_at: str = "") -> ast.AST:
     return None
 
 
+# ---- src/python_scopes.py ----
+
+NAMED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)
+
+
+class Scopes:
+
+    def __init__(self, tree: ast.AST) -> None:
+        self.nodes, self.parents, self.classes = [], [None], set()
+        self.given, self.dictionaries = {}, {}
+        stack = [(tree, 0)]
+        while stack:
+            node, scope = stack.pop()
+            self.nodes.append((node, scope))
+            self._bind(node, scope)
+            children, inside = list(ast.iter_child_nodes(node)), set()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                if isinstance(node, ast.ClassDef):
+                    self.classes.add(len(self.parents))
+                else:
+                    children += ast.iter_child_nodes(node.args)
+                    children.remove(node.args)
+                self.parents.append(scope)
+                inside = set(map(id, node.body if isinstance(node.body, list) else [node.body]))
+            inner = len(self.parents) - 1
+            for child in children:
+                is_inside = id(child) in inside or isinstance(child, ast.arg)
+                stack.append((child, inner if is_inside else scope))
+
+    def _bind(self, node: ast.AST, scope: int) -> None:
+        names = []
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names = [node.id]
+        elif isinstance(node, ast.arg):
+            names = [node.arg]
+        elif isinstance(node, NAMED):
+            names = [node.name]
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            names = node.names * 2
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict):
+            self.dictionaries.update({(scope, getattr(target, "id", "")): node.value for target in node.targets})
+        for name in names:
+            self.given[scope, name] = self.given.get((scope, name), 0) + 1
+
+    def home(self, name: str, scope: int) -> int:
+        start = scope
+        while scope is not None and ((scope, name) not in self.given or scope in self.classes and scope != start):
+            scope = self.parents[scope]
+        return scope or 0
+
+    def dictionary(self, node: ast.AST, scope: int) -> ast.AST:
+        if not isinstance(node, ast.Name):
+            return node
+        place = self.home(node.id, scope), node.id
+        return self.dictionaries.get(place, node) if self.given.get(place) == 1 else node
+
+
 # ---- src/skipped_paths.py ----
 
 TEST_FILE = re.compile(
@@ -307,11 +363,11 @@ TEST_FILE = re.compile(
 
 # ---- src/ks009_python.py ----
 
-NOT_CHECKED = "the token's signature is not checked, so anyone can write their own token; decode it with the key"
-UNSIGNED = 'the "none" algorithm means no signature, so anyone can write their own token; use HS256, RS256 or EdDSA'
-TOKEN_CHOOSES = "the token itself chooses how it is checked; write the algorithm you expect in the code"
+NOT_CHECKED = "the token's signature is not checked, so anyone can write one; decode it with the key"
+UNSIGNED = 'the "none" algorithm means no signature, so anyone can write a token; use HS256, RS256 or EdDSA'
+TOKEN_CHOOSES = "the token itself chooses how it is checked; name the algorithm in the code"
 NOT_PINNED = 'this accepts algorithms you did not choose; pass a list such as algorithms=["HS256"]'
-MIXED = "shared-secret (HS) and public-key algorithms are accepted together, so the public key can sign tokens; allow one"
+MIXED = "HS and public-key algorithms together let the public key sign tokens; allow one"
 NEVER_EXPIRES = 'this token never expires, so a stolen one works for ever; add an "exp" claim'
 EXPIRY_IGNORED = "expired tokens are accepted, so a stolen one works for ever; keep the check on"
 
@@ -319,7 +375,7 @@ DECODE = re.compile(r"(?:jose\.)?jwt\.(?:decode|decode_complete)|jose\.jws\.veri
 ENCODE = re.compile(r"(?:jose\.)?jwt\.encode")
 UNVERIFIED = re.compile(r"jose\.jw[ts]\.get_unverified_claims")
 RANK = ("high", "medium")
-MAX_ITEMS = 100  # entries read from one dictionary or list, so hostile files stay fast
+MAX_ITEMS = 100
 
 
 def _argument(call: ast.Call, position: int, name: str) -> ast.AST:
@@ -327,55 +383,23 @@ def _argument(call: ast.Call, position: int, name: str) -> ast.AST:
     return (named or call.args[position : position + 1] or [None])[0]
 
 
-def _place(node: ast.AST) -> tuple:
+def _where(node: ast.AST, scope: int, scopes: Scopes) -> tuple:
     if isinstance(node, ast.Name):
-        return "", node.id
-    owner = getattr(node, "value", None) if isinstance(node, ast.Attribute) else None
-    return (getattr(owner, "id", "") or getattr(owner, "attr", ""), node.attr) if owner else None
+        return scopes.home(node.id, scope), "", node.id
+    if not isinstance(node, ast.Attribute):
+        return None
+    return 0, getattr(node.value, "id", "") or getattr(node.value, "attr", ""), node.attr
 
 
-def _outer_functions(tree: ast.AST) -> list:
-    found, stack, count = [], [(tree, 0)], 0
-    while stack:
-        node, function = stack.pop()
-        found.append((node, function))
-        if not function and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            count += 1
-            function = count
-        stack.extend((child, function) for child in ast.iter_child_nodes(node))
-    return found
-
-
-def _changed_names(nodes: list) -> set:
-    own = {(function, node.id) for node, function in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+def _changed_places(scopes: Scopes) -> set:
     changed = set()
-    for node, function in nodes:
-        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
-            place = _place(node.value)
+    for node, scope in scopes.nodes:
+        is_entry = isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+        if is_entry or isinstance(node, ast.Attribute) and node.attr in ("update", "setdefault"):
+            changed.add(_where(node.value, scope, scopes))
         elif isinstance(node, ast.AugAssign):
-            place = _place(node.target)
-        elif isinstance(node, ast.Attribute) and node.attr in ("update", "setdefault"):
-            place = _place(node.value)
-        else:
-            continue
-        if place:
-            is_own = not place[0] and (function, place[1]) in own
-            changed.add((function if is_own else 0, place))
-    return changed
-
-
-def _own_dictionaries(nodes: list) -> dict:
-    stores, values = {}, {}
-    for node, function in nodes:
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            stores[function, node.id] = stores.get((function, node.id), 0) + 1
-        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
-            values[function, node.targets[0].id] = node.value
-    return {key: value for key, value in values.items() if stores[key] == 1 and key[0] and isinstance(value, ast.Dict)}
-
-
-def _is_changed(node: ast.AST, function: int, changed: set) -> bool:
-    return any((where, _place(node)) in changed for where in (function, 0))
+            changed.add(_where(node.target, scope, scopes))
+    return changed - {None}
 
 
 def _entries(node: ast.AST, constants: dict) -> dict:
@@ -406,7 +430,7 @@ def _algorithm_problem(node: ast.AST, names: dict, constants: dict) -> tuple:
         key = item.slice if isinstance(item, ast.Subscript) else None
         if isinstance(item, ast.Call) and getattr(item.func, "attr", "") == "get" and item.args:
             key = item.args[0]
-        if getattr(key, "value", "") == "alg":  # header["alg"], header.get("alg"); a key's own "alg" is fine
+        if getattr(key, "value", "") == "alg":
             source = item.value if isinstance(item, ast.Subscript) else item.func.value
             if "header" in (ast.unparse(source) + ast.unparse(follow(source, constants) or source)).lower():
                 return "high", TOKEN_CHOOSES
@@ -418,11 +442,11 @@ def _algorithm_problem(node: ast.AST, names: dict, constants: dict) -> tuple:
     return ("medium", MIXED) if len(families) == 2 else None
 
 
-def _decode_problem(call: ast.Call, called: str, changed: set, function: int, names: dict, constants: dict) -> tuple:
-    jws = called == "jose.jws.verify"  # its fourth argument is verify, not options
+def _decode_problem(call: ast.Call, called: str, changed: set, scope: int, scopes: Scopes, names: dict, constants: dict) -> tuple:
+    jws = called == "jose.jws.verify"
     options = _argument(call, 99 if jws else 3, "options")
-    settings = {} if options is None else _entries(options, constants)
-    if _is_changed(options, function, changed):
+    settings = {} if options is None else _entries(scopes.dictionary(options, scope), constants)
+    if _where(options, scope, scopes) in changed:
         settings = None
     if _is_off(_argument(call, 3 if jws else 99, "verify"), constants) or settings and _is_off(
         settings.get("verify_signature"), constants
@@ -442,19 +466,18 @@ def _decode_problem(call: ast.Call, called: str, changed: set, function: int, na
     return ("medium", EXPIRY_IGNORED) if settings and _is_off(settings.get("verify_exp"), constants) else None
 
 
-def _encode_problem(call: ast.Call, changed: set, function: int, own: dict, constants: dict) -> tuple:
+def _encode_problem(call: ast.Call, changed: set, scope: int, scopes: Scopes, constants: dict) -> tuple:
     algorithm = _argument(call, 2, "algorithm")
     known = follow(algorithm, constants)
     if isinstance(known, ast.Constant):
         key = follow(_argument(call, 1, "key"), constants)
-        # PyJWT 2.7 and 2.15: algorithm=None without a key makes an unsigned token; 2.10.1 uses HS256
         no_key = isinstance(key, ast.Constant) and not key.value
         if str(known.value).lower() == "none" and (known.value is not None or no_key):
             return "high", UNSIGNED
     payload = _argument(call, 0, "payload") or _argument(call, 0, "claims")
-    if _is_changed(payload, function, changed):
+    if _where(payload, scope, scopes) in changed:
         return None
-    claims = _entries(own.get((function, getattr(payload, "id", "")), payload), constants)
+    claims = _entries(scopes.dictionary(payload, scope), constants)
     return ("medium", NEVER_EXPIRES) if claims is not None and "exp" not in claims else None
 
 
@@ -465,16 +488,16 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
     tree = parse_python(text)
     names, constants = imported_names(tree), constants_in(tree)
     found, verified = [], False
-    nodes = _outer_functions(tree)
-    changed, own = _changed_names(nodes), _own_dictionaries(nodes)
-    for node, function in nodes:
+    scopes = Scopes(tree)
+    changed = _changed_places(scopes)
+    for node, scope in scopes.nodes:
         called = full_name(node.func, names) if isinstance(node, ast.Call) else ""
         problem = None
         if DECODE.fullmatch(called):
-            problem = _decode_problem(node, called, changed, function, names, constants)
+            problem = _decode_problem(node, called, changed, scope, scopes, names, constants)
             verified = verified or not problem or problem[1] != NOT_CHECKED
         elif ENCODE.fullmatch(called):
-            problem = _encode_problem(node, changed, function, own, constants)
+            problem = _encode_problem(node, changed, scope, scopes, constants)
         elif UNVERIFIED.fullmatch(called):
             problem = "high", NOT_CHECKED
         if problem:
@@ -483,7 +506,7 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
     by_line = {}
     for line, severity, message in found:
         if message == NOT_CHECKED and verified:
-            severity = "medium"  # the file also checks tokens: this may be a first look at the issuer
+            severity = "medium"
         by_line.setdefault(line, []).append((RANK.index(severity), message))
     for line, problems in sorted(by_line.items()):
         rank, message = min(problems)

@@ -78,12 +78,12 @@ TARGETS = {
     "scan_python_9.py": {
         "languages": ["python"],
         "describes": "Python",
-        "modules": ["core", "python_tree", "python_imports", "python_values", "skipped_paths", "ks009_python"],
+        "modules": ["core", "python_tree", "python_imports", "python_values", "python_scopes", "skipped_paths", "ks009_python"],
     },
     "scan_js.py": {
         "languages": ["javascript", "typescript"],
         "describes": "JavaScript and TypeScript",
-        "modules": ["core", "words", "names", "js_helpers", "js_mask", "ks001_js", "ks003_js"],
+        "modules": ["core", "words", "names", "js_helpers", "js_mask", "js_scopes", "ks001_js", "ks003_js"],
     },
     "scan_js_2.py": {
         "languages": ["javascript", "typescript"],
@@ -123,7 +123,7 @@ TARGETS = {
     "scan_js_9.py": {
         "languages": ["javascript", "typescript"],
         "describes": "JavaScript and TypeScript",
-        "modules": ["core", "js_mask", "js_values", "skipped_paths", "rsa_problems", "ks010_js"],
+        "modules": ["core", "js_mask", "js_values", "js_scopes", "skipped_paths", "rsa_problems", "ks010_js"],
     },
     "scan_secrets.py": {
         "languages": ["python", "javascript", "typescript"],
@@ -171,7 +171,7 @@ def split_module(name: str) -> tuple:
     """Return (plain imports, from-imports, body) of src/<name>.py.
 
     The body is the module's source without its docstrings, its top-level
-    imports and its top-level comments; the rest is kept as written.
+    imports and its comments; the rest is kept as written.
     """
     path = SRC / f"{name}.py"
     text = path.read_text(encoding="utf-8")
@@ -216,10 +216,14 @@ def split_module(name: str) -> tuple:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and len(node.body) > 1 and ast.get_docstring(node):
             if node.body[0].lineno > node.lineno and node.body[1].lineno > node.body[0].end_lineno:
                 drop.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
+    source = text.splitlines()
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
-        if token.type == tokenize.COMMENT and token.start[1] == 0:  # so do comments outside functions
-            drop.add(token.start[0])
-    lines = [line for number, line in enumerate(text.splitlines(), 1) if number not in drop]
+        if token.type == tokenize.COMMENT:  # so do comments
+            row, column = token.start
+            source[row - 1] = source[row - 1][:column].rstrip()
+            if not source[row - 1]:
+                drop.add(row)
+    lines = [line for number, line in enumerate(source, 1) if number not in drop]
     return plain, froms, "\n".join(lines).strip("\n")
 
 

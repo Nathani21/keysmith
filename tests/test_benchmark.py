@@ -2,6 +2,8 @@
 
 import sys
 
+import pytest
+
 from benchmark import run
 
 
@@ -33,9 +35,22 @@ def test_score_counts_found_missed_and_false_alarms(tmp_path):
     assert sorted(missed) == [("KS001", "a.py", 3)], "one finding must not cover two mistakes"
 
 
-def test_a_finding_on_the_next_line_counts():
-    marks, findings = {("KS009", "a.js", 5): "x"}, {("KS009", "a.js", 7): "x", ("KS009", "a.js", 8): "x"}
-    assert run.compare(marks, findings) == ({}, {("KS009", "a.js", 8): "x"})
+def _lines(*numbers):
+    return {("KS009", "a.js", number): "x" for number in numbers}
+
+
+@pytest.mark.parametrize(
+    "marks, findings, missed, alarms",
+    [
+        ([5], [7], [], []),
+        ([5], [8], [5], [8]),
+        ([2, 4], [3, 5], [], []),  # 3 belongs to 2, so that 5 is left for 4
+        ([5], [5, 6], [], [6]),  # a finding on the safe line next to it
+        ([5, 6], [5], [6], []),
+    ],
+)
+def test_findings_are_matched_one_to_one(marks, findings, missed, alarms):
+    assert run.compare(_lines(*marks), _lines(*findings)) == (_lines(*missed), _lines(*alarms))
 
 
 def test_a_missed_mistake_is_listed(tmp_path):

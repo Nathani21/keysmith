@@ -83,7 +83,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -137,7 +137,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -152,7 +151,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -266,7 +265,7 @@ def constants_in(tree: ast.Module) -> dict:
         give(f"{owner}.{path}" if owner else values.get(id(target)) or path, value)
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):  # names in a class body belong to the class
+        if isinstance(node, ast.ClassDef):
             for inner in ast.walk(node):
                 if isinstance(inner, ast.Attribute) and getattr(inner.value, "id", "") in ("self", "cls"):
                     values[id(inner)] = f"{node.name}.{inner.attr}"
@@ -279,7 +278,7 @@ def constants_in(tree: ast.Module) -> dict:
                 if isinstance(target, (ast.Name, ast.Attribute)):
                     give_target(target, node.value)
         elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store) and id(node) not in known:
-            give_target(node, None)  # a loop, "a, b = ...", "a += 1", "with ... as a"
+            give_target(node, None)
         elif isinstance(node, ast.arguments):
             names = [arg.arg for arg in [*node.posonlyargs, *node.args]]
             defaults = [None] * (len(names) - len(node.defaults)) + node.defaults
@@ -346,7 +345,6 @@ def _keyword_problem(call: ast.Call, called: str, keyword: str, value: ast.AST, 
         return KEEP_ON
     if keyword not in ("cert_reqs", "ssl_cert_reqs"):
         return ""
-    # a server that asks visitors for no certificate is normal; uvicorn's helper passes on its own setting
     settings = {item.arg: item.value for item in call.keywords}
     side = follow(settings.get("server_side"), constants)
     helper = "create_ssl_context" in (last, getattr(call.func, "id", "")) and "certfile" in settings
@@ -355,7 +353,6 @@ def _keyword_problem(call: ast.Call, called: str, keyword: str, value: ast.AST, 
         or helper and getattr(settings.get("cert_reqs"), "attr", "") == "ssl_cert_reqs"
     )
     if not server:
-        # redis: ssl_cert_reqs=None turns the check off; urllib3: cert_reqs=None means the default
         if str(constant).upper() == "CERT_NONE" or _is_cert_none(value) or (
             keyword == "ssl_cert_reqs" and str(constant).lower() == "none"
         ):
@@ -365,7 +362,7 @@ def _keyword_problem(call: ast.Call, called: str, keyword: str, value: ast.AST, 
 
 def _is_local(call: ast.Call, called: str, options: dict, constants: dict) -> bool:
     method = getattr(call.func, "attr", "") or called.rpartition(".")[2]
-    position = 1 if method in ("request", "stream") else 0  # after the HTTP method
+    position = 1 if method in ("request", "stream") else 0
     given = options.get("url") or options.get("base_url") or options.get("host") or call.args[position : position + 1]
     address = follow(given[0] if isinstance(given, list) and given else given or None, constants)
     return isinstance(address, ast.Constant) and bool(THIS_COMPUTER.match(str(address.value)))
@@ -398,9 +395,8 @@ def _call_problem(call: ast.Call, names: dict, constants: dict, awaited: bool) -
         problem = keyword and _keyword_problem(call, called, keyword, known, constants)
         if problem:
             return "low" if _is_local(call, called, options, constants) else "high", problem
-    if None in options:  # **options: the context could be in there
+    if None in options:
         return None
-    # the standard library has nothing to await: that is another library, such as aiosmtplib
     if not awaited and _is_unsafe_mail(call, called, options, names, constants):
         return "low" if _is_local(call, called, options, constants) else "medium", NO_CONTEXT
     given = [full_name(arg, names) for arg in [*call.args, *options.values()]]
@@ -418,7 +414,7 @@ def _assignment_problem(target: ast.AST, value: ast.AST, names: dict, constants:
         getattr(arg, "attr", "") in ("PROTOCOL_TLS_SERVER", "CLIENT_AUTH")
         for arg in [*context.args, *(keyword.value for keyword in context.keywords)]
     ):
-        return None  # a server that asks visitors for no certificate is normal
+        return None
     known = follow(value, constants)
     off = isinstance(known, ast.Constant) and known.value is False
     if setting == "verify" and off:
@@ -442,8 +438,8 @@ def ks008_tls_off(name: str, language: str, text: str) -> Iterator[Finding]:
         return
     tree = parse_python(text)
     names, constants = imported_names(tree), constants_in(tree)
-    found, unchecked = {}, set()  # line -> (severity, message, (block, context))
-    blocks, awaited = {}, set()  # id of a statement -> the list of statements it is in; ids of awaited calls
+    found, unchecked = {}, set()
+    blocks, awaited = {}, set()
     for node in ast.walk(tree):
         for field in ("body", "orelse", "finalbody"):
             statements = getattr(node, field, None)
@@ -469,7 +465,7 @@ def ks008_tls_off(name: str, language: str, text: str) -> Iterator[Finding]:
     lines, _ = line_index(text)
     for line, (severity, message, owner) in sorted(found.items()):
         if message == NO_HOST and owner in unchecked:
-            continue  # the whole check is off, which is reported on its own line
+            continue
         yield Finding("KS008", severity, name, line, message, snippet_at(lines, line))
 
 

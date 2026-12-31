@@ -145,6 +145,9 @@ def test_python_look_alikes_are_not_flagged(tmp_path, source):
         ("import JSEncrypt from 'jsencrypt';\nconst enc = new JSEncrypt();\nenc.encrypt(data,);", 3, "medium"),
         ("import forge from 'node-forge';\npublicKey.encrypt(data,);", 2, "medium"),
         ("import {sign} from 'node:crypto';\nif (sign('md5', data, key)) { go(); }", 2, "medium"),
+        ("import {sign} from 'node:crypto';\nfunction f(fn = sign) { return sign('md5', data, key); }", 2, "medium"),
+        ("import { sign } from 'node:crypto';\nconst f = (sign) => sign + 1;\nsign('md5', data, key);", 3, "medium"),
+        ("import { sign } from 'node:crypto';\nfunction f(sign) {\n  if (a) { sign('md5', d, k); }\n}\nsign('md5', data, key);", 5, "medium"),
     ],
 )
 def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -181,6 +184,7 @@ def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
         "import { createHash as sign } from 'node:crypto'; sign('md5')",
         "const { createHash: sign, createHmac: verify } = require('crypto'); sign('md5'); verify('sha1', k)",
         "import {sign} from 'node:crypto';\nfunction format(sign) {\n  return sign('md5', data, key);\n}",
+        "import { sign } from 'node:crypto';\nconst f = (d, { sign }) => { return sign('md5', d); };",
     ],
 )
 def test_js_look_alikes_are_not_flagged(tmp_path, source):

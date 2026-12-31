@@ -5,6 +5,8 @@ from typing import Iterator
 
 from core import Finding, line_index, rule, snippet_at
 from js_helpers import call_arguments, line_of
+from js_mask import plain_js
+from js_scopes import hidden_parts, is_hidden
 from names import is_password_name
 
 KS001_MESSAGE = "fast hash ({algo}) applied to a password; use Argon2id, scrypt or bcrypt"
@@ -21,12 +23,20 @@ JS_PATTERNS = (
 )
 
 # const hash = createHash('md5'); ... hash.update(password)
-JS_KEPT = re.compile(r"(?<![\w$.])([\w$]+)\s*=\s*(?:\w+\.)?createHash\(\s*['\"`](" + JS_HASH + r")['\"`]\s*\)", re.I)
-JS_UPDATE = re.compile(r"(?<![\w$.])([\w$]+)\s*\.\s*update\s*\(")
+JS_KEPT = re.compile(
+    r"(?:\b(const|let|var)\s+)?(?<![\w$.])([\w$]+)\s*(?::\s*[\w$.]+\s*)?=\s*(?:\w+\.)?(createHash)\(\s*['\"`](" + JS_HASH + r")['\"`]\s*\)",
+    re.I,
+)
 JS_NEXT_UPDATE = re.compile(r"\)\s*\.\s*update\s*\(")
 MAX_UPDATES = 5
+MAX_KEPT = 1000  # hash objects followed per file, each for this many characters
+MAX_FOLLOWED = 5000
 # Characters of arguments read per file, so hostile files stay fast.
 MAX_ARGUMENTS_READ = 3_000_000
+
+
+class TooManyHashCalls(Exception):
+    """The file was not read to the end; the report lists it as skipped."""
 
 
 def mentions_password(source: str) -> bool:
@@ -38,7 +48,7 @@ def _hashes_password(text: str, opened: int, read: list) -> bool:
     """Is a password in this call's arguments, or in the .update(...) calls right after it? read counts characters."""
     for _ in range(MAX_UPDATES):
         if read[0] > MAX_ARGUMENTS_READ:
-            return False
+            raise TooManyHashCalls
         arguments = call_arguments(text, opened)
         read[0] += len(arguments)
         if mentions_password(arguments):
@@ -51,29 +61,44 @@ def _hashes_password(text: str, opened: int, read: list) -> bool:
 
 
 def _kept_hashes(text: str, read: list) -> Iterator[tuple]:
-    """(offset, algorithm) of each hash object that is given a password later on."""
-    made = [(match.start(), match.group(1), match) for match in JS_KEPT.finditer(text)]
-    names, latest, position = {name for _, name, _ in made}, {}, 0
-    for update in JS_UPDATE.finditer(text) if made else ():
-        while position < len(made) and made[position][0] < update.start():
-            latest[made[position][1]] = made[position][2]
-            position += 1
-        match = latest.get(update.group(1)) if update.group(1) in names else None
-        if match and _hashes_password(text, update.end() - 1, read):
-            yield match.start(), match.group(2)
+    """(offset, algorithm) of each hash object that is given a password later on.
+
+    A hash is followed until its name is given another value or, for const, let and var, its block ends.
+    """
+    made = list(JS_KEPT.finditer(text))[:MAX_KEPT]
+    if not made:
+        return
+    code = plain_js(text)
+    hidden = hidden_parts(code, {match.group(2) for match in made})
+    for match in made:
+        name, depth = match.group(2), 0
+        used = re.compile(rf"[{{}}]|(?<![\w$.]){re.escape(name)}\s*(?:(\.\s*update\s*\()|=(?![=>]))")
+        for step in used.finditer(code, match.end(), match.end() + MAX_FOLLOWED):
+            if step.group() in "{}":
+                depth += 1 if step.group() == "{" else -1
+                if depth < 0 and match.group(1):
+                    break
+            elif is_hidden(hidden, name, step.start()):
+                continue
+            elif not step.group(1):
+                break
+            elif _hashes_password(text, step.end() - 1, read):
+                yield match.start(3), match.group(4)
+                break
 
 
 def _js_ks001(name: str, text: str) -> Iterator[Finding]:
-    read = [0]
-    found = [
-        (match.start(), match.group(1))
-        for pattern in JS_PATTERNS
-        for match in pattern.finditer(text)
-        if _hashes_password(text, match.end() - 1, read)
-    ]
     lines, starts = line_index(text)
-    seen = set()
-    for offset, algorithm in [*found, *_kept_hashes(text, read)]:
+    seen, read = set(), [0]
+
+    def found() -> Iterator[tuple]:
+        for pattern in JS_PATTERNS:
+            for match in pattern.finditer(text):
+                if _hashes_password(text, match.end() - 1, read):
+                    yield match.start(), match.group(1)
+        yield from _kept_hashes(text, read)
+
+    for offset, algorithm in found():
         line = line_of(starts, offset)
         if line not in seen:
             seen.add(line)

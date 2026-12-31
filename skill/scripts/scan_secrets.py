@@ -82,7 +82,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -136,7 +136,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -151,7 +150,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -238,7 +237,6 @@ def masked(line: str, secrets: list) -> str:
 
     def hide(match):
         before, quote, value, close = match.groups()
-        # getenv("SECRET_KEY"), config["password"], and what is covered already
         if not value or before and re.fullmatch(r"[A-Za-z_]{1,40}", value) or re.fullmatch(r".{0,4}\*{4}", value):
             return match.group()
         return f"{before or ''}{quote}{_cover(value)}{close}"
@@ -248,7 +246,6 @@ def masked(line: str, secrets: list) -> str:
     line = snippet_at([line], 1)
     literal = r"(\bget(?:env)?\(\s*|\w\[\s*)?(\"\"\"|'''|[\"'`])((?:\\.|(?!\2).)*)(\2|\Z)"
     line = re.sub(r"(://[^\s:@/]*:)[^\s@]+@", r"\1****@", re.sub(literal, hide, line))
-    # and long keys outside quotes: in comments, or on a later line of a long string
     return re.sub(r"(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])([\w+/=-]{4})[\w+/=-]{16,}", r"\1****", line)
 
 
@@ -257,7 +254,7 @@ def secret_findings(path: str, lines: list, found: list) -> Iterator[Finding]:
     for line, severity, message, secret in found:
         by_line.setdefault(line, []).append((severity, message, secret))
     for line, problems in sorted(by_line.items()):
-        severity, message, _ = min(problems, key=lambda problem: problem[0])  # critical, high, medium
+        severity, message, _ = min(problems, key=lambda problem: problem[0])
         snippet = masked(lines[line - 1], [secret for _, _, secret in problems])
         yield Finding("KS005", severity, path, line, message, snippet)
 
@@ -291,7 +288,7 @@ LOCAL_HOST = re.compile(r"127(?:\.\d+){3}|0\.0\.0\.0|.*\bexample\b.*|[\w-]*")
 @rule("KS005")
 def ks005_known_key(name: str, language: str, text: str) -> Iterator[Finding]:
     lines, starts = line_index(text)
-    found = []  # (line, severity, message, secret)
+    found = []
 
     def add(severity, what, offset, secret):
         found.append((bisect.bisect_right(starts, offset), severity, what + IN_CODE, secret))
@@ -300,7 +297,7 @@ def ks005_known_key(name: str, language: str, text: str) -> Iterator[Finding]:
         for match in pattern.finditer(text):
             if not NOT_REAL.search(match.group()):
                 add(severity, what, match.start(), match.group())
-    if not TEST_FILE.search(name):  # tests are full of throwaway keys and addresses
+    if not TEST_FILE.search(name):
         for match in PRIVATE_KEY.finditer(text):
             add("critical", "a private key", match.start(), match.group())
         for match in URL_PASSWORD.finditer(text):

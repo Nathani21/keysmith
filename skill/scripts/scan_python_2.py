@@ -83,7 +83,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -137,7 +137,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -152,7 +151,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -353,7 +352,7 @@ def _weak_names(scope: ast.AST, outer: dict) -> dict:
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             rebound.add(node.id)
         elif isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) for t in node.targets):
-            assigned.append(node)  # rng = random.Random(), decided once every import is known
+            assigned.append(node)
             continue
         if not isinstance(node, SCOPES + (ast.ClassDef,)):
             stack.extend(ast.iter_child_nodes(node))
@@ -428,7 +427,6 @@ def ks002_insecure_randomness(name: str, language: str, text: str) -> Iterator[F
     tree = parse_python(text)
     lines, _ = line_index(text)
     seen = set()
-    # (node, names its value is stored under, enclosing function, predictable generators in scope)
     stack = [(tree, [], "", _weak_names(tree, {}))]
     while stack:
         node, targets, function, weak = stack.pop()
@@ -458,7 +456,6 @@ def ks002_insecure_randomness(name: str, language: str, text: str) -> Iterator[F
             targets = [node.arg]
         children = ast.iter_child_nodes(node)
         if getattr(getattr(node, "func", None), "attr", "") == "format":
-            # "...{value}".format(value=x): x ends up in the text, whatever the argument is called
             children = [node.func, *node.args, *(keyword.value for keyword in node.keywords)]
         stack.extend((child, targets, function, weak) for child in children)
 

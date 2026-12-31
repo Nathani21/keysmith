@@ -83,7 +83,7 @@ def rule(rule_id: str) -> Callable:
 
 
 def line_index(text: str) -> tuple:
-    newline = r"\r\n?|\n"  # what Python counts as a line; splitlines() also splits on form feeds
+    newline = r"\r\n?|\n"
     return re.split(newline, text), [0] + [m.end() for m in re.finditer(newline, text)]
 
 
@@ -137,7 +137,6 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
     active = RULES if rules is None else rules
     result = ScanResult()
     for path in iter_candidate_files(root):
-        # Reports show paths relative to the scan root, with forward slashes.
         name = path.name if root.is_file() else path.relative_to(root).as_posix()
         text, reason = read_source(path)
         if text is None:
@@ -152,7 +151,7 @@ def scan_path(root: Path, rules: Optional[Sequence] = None) -> ScanResult:
         for check in active:
             try:
                 result.findings.extend(check(name, language, text))
-            except Exception as error:  # one odd file must never cost the user the whole report
+            except Exception as error:
                 rule_id = getattr(check, "rule_id", "a rule")
                 deep = isinstance(error, RecursionError)
                 why = "code too deeply nested to analyse" if deep else f"check failed ({type(error).__name__})"
@@ -266,7 +265,7 @@ def constants_in(tree: ast.Module) -> dict:
         give(f"{owner}.{path}" if owner else values.get(id(target)) or path, value)
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):  # names in a class body belong to the class
+        if isinstance(node, ast.ClassDef):
             for inner in ast.walk(node):
                 if isinstance(inner, ast.Attribute) and getattr(inner.value, "id", "") in ("self", "cls"):
                     values[id(inner)] = f"{node.name}.{inner.attr}"
@@ -279,7 +278,7 @@ def constants_in(tree: ast.Module) -> dict:
                 if isinstance(target, (ast.Name, ast.Attribute)):
                     give_target(target, node.value)
         elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Store) and id(node) not in known:
-            give_target(node, None)  # a loop, "a, b = ...", "a += 1", "with ... as a"
+            give_target(node, None)
         elif isinstance(node, ast.arguments):
             names = [arg.arg for arg in [*node.posonlyargs, *node.args]]
             defaults = [None] * (len(names) - len(node.defaults)) + node.defaults
@@ -382,7 +381,7 @@ RANDOM = re.compile(r"os\.urandom|secrets\.token_bytes|Crypto(?:dome)?\.Random\.
 
 
 def _number(node: ast.AST, constants: dict, depth: int = 0) -> int:
-    if isinstance(node, int):  # a library's own default
+    if isinstance(node, int):
         return node
     node = follow(node, constants)
     if isinstance(node, ast.Constant):
@@ -457,14 +456,14 @@ def _problems(call: ast.Call, names: dict, constants: dict) -> list:
         if not function.fullmatch(called):
             continue
         if any(k.arg is None for k in call.keywords) or any(isinstance(arg, ast.Starred) for arg in call.args):
-            return []  # f(**options): the settings cannot be seen
+            return []
         given = {name: setting(*where) for name, *where in settings}
         found = _salt_problem(given.pop("salt", None), constants, names)
         hash_name = _hash_name(given.pop("hash", None), constants)
         if algorithm == "pbkdf2" and "passlib" in called:
             hash_name = called.split(".")[2].rpartition("_")[2]
         if algorithm == "pbkdf2" and setting(4, "prf") is not None and "Protocol" in called:
-            hash_name = ""  # a function of their own
+            hash_name = ""
         numbers = {name: _number(node, constants) for name, node in given.items()}
         if None not in numbers.values():
             if algorithm == "pbkdf2":
