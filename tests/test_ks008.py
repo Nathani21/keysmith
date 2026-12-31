@@ -47,6 +47,13 @@ def found(script, filename, source, tmp_path):
         (f"{SSL}MODE = ssl.CERT_NONE\nctx.verify_mode = MODE", 4),
         (f"import requests\n{SSL}ctx.minimum_version = ssl.TLSVersion.TLSv1; requests.get(url, verify=False)", 4),
         (f"{REQUESTS}requests.get('https://localhost:1234@acme.io/', verify=False)", 2),
+        ("import ssl\nssl.wrap_socket(s, server_side=0, cert_reqs=ssl.CERT_NONE)", 2),
+        ("import ssl\nssl.wrap_socket(s, server_side=SIDES[0], cert_reqs=ssl.CERT_NONE)", 2),
+        ("import urllib3\nclass S:\n    ssl_cert_reqs = 'CERT_NONE'\nctx = create_ssl_context(cert_reqs=S.ssl_cert_reqs)", 4),
+        ("import urllib3\nclass S:\n    ssl_cert_reqs = 'CERT_NONE'\nhttp = urllib3.PoolManager(cert_reqs=S.ssl_cert_reqs)", 4),
+        ("import urllib3\nurllib3.PoolManager(certfile=mine, keyfile=key, cert_reqs='CERT_NONE')", 2),
+        (f"{REQUESTS}requests.get('https://acme.io?x=@localhost', verify=False)", 2),
+        (f"{REQUESTS}requests.get('https://acme.io#@localhost', verify=False)", 2),
         ("import aiohttp\naiohttp.TCPConnector(ssl=False)", 2),
         ("import aiohttp\naiohttp.TCPConnector(verify_ssl=False)", 2),
         ("import redis\nredis.Redis(host=h, ssl=True, ssl_cert_reqs=None)", 2),
@@ -108,7 +115,12 @@ def test_python_local_address_is_low(tmp_path):
         "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\nc.check_hostname = False\nc.verify_mode = ssl.CERT_NONE",
         "import ssl\nc = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)\nc.verify_mode = ssl.CERT_NONE",
         "import ssl, uvicorn\nuvicorn.run(app, ssl_certfile=cert, ssl_cert_reqs=ssl.CERT_NONE)",
-        "import ssl\nMODE = ssl.CERT_NONE\ncontext = make(certfile=cert, keyfile=key, cert_reqs=MODE)",
+        "import ssl\nMODE = ssl.CERT_NONE\ncontext = make(certfile=cert, server_side=True, cert_reqs=MODE)",
+        "import ssl\nssl.wrap_socket(s, certfile=c, server_side=1, cert_reqs=ssl.CERT_NONE)",
+        "import ssl\nSERVER = True\nssl.wrap_socket(s, certfile=c, server_side=SERVER, cert_reqs=ssl.CERT_NONE)",
+        "import urllib3\nclass S:\n    ssl_cert_reqs = 'CERT_REQUIRED'\nurllib3.PoolManager(cert_reqs=S.ssl_cert_reqs)",
+        "import ssl\nclass C:\n    def __init__(self, ssl_cert_reqs=ssl.CERT_NONE):\n        self.ssl_cert_reqs = ssl_cert_reqs\n"
+        "    def load(self):\n        return create_ssl_context(certfile=self.c, cert_reqs=self.ssl_cert_reqs)",
         "import urllib3\nurllib3.PoolManager(cert_reqs='CERT_REQUIRED')\nurllib3.PoolManager(cert_reqs=None)",
         "import ssl\nfrom OpenSSL import SSL\nMODES = {ssl.CERT_NONE: SSL.VERIFY_NONE}",
         "import smtplib, ssl\ns.starttls(context=ssl.create_default_context())\nsmtplib.SMTP_SSL(h, 465, context=ctx)",
@@ -207,6 +219,16 @@ def test_host_check_is_reported_when_another_context_is_unchecked(tmp_path):
     assert found(py, "app.py", source, tmp_path) == [(4, "high"), (8, "high")]
 
 
+def test_directly_imported_request_takes_the_address_second(tmp_path):
+    source = "from requests import request\nrequest('GET', 'https://localhost/x', verify=False)\nrequest('GET', url, verify=False)"
+    assert found(py, "app.py", source, tmp_path) == [(2, "low"), (3, "high")]
+
+
+def test_old_versions_on_a_server_are_still_reported(tmp_path):
+    source = "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\nc.verify_mode = ssl.CERT_NONE\nc.minimum_version = ssl.TLSVersion.TLSv1"
+    assert found(py, "app.py", source, tmp_path) == [(4, "medium")]
+
+
 def test_js_reports_each_line_once(tmp_path):
     source = "a({ rejectUnauthorized: false, strictSSL: false });\nb({\n  rejectUnauthorized: false,\n});"
     assert found(js, "app.js", source, tmp_path) == [(1, "high"), (3, "high")]
@@ -238,4 +260,11 @@ HOSTILE = {
 def test_js_hostile_files_stay_fast(kind):
     started = time.perf_counter()
     list(js.ks008_tls_off("a.js", "javascript", HOSTILE[kind]))
+    assert time.perf_counter() - started < MAX_SECONDS
+
+
+def test_python_call_with_many_options_stays_fast():
+    options = ", ".join(f"option{n}=None" for n in range(20_000))
+    started = time.perf_counter()
+    list(py.ks008_tls_off("a.py", "python", f"import ssl\nssl_configure(server_side=True, {options})\n"))
     assert time.perf_counter() - started < MAX_SECONDS
