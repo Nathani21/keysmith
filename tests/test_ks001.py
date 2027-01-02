@@ -479,6 +479,7 @@ def test_many_declarations_stay_fast():
         ("let h;\nif (old) { h = createHash('md5'); }\nh.update(password);", 2),
         ("function f(password) {\n  { var h = createHash('md5'); }\n  h.update(password);\n}", 2),
         ("function f(password) {\n  if (old) { var h = createHash('md5'); }\n  h.update(password);\n}", 2),
+        ("function f(password) {\n  { var h = createHash('md5'); }\n  function helper() {}\n  h.update(password);\n}", 2),
         ("const h: Hash = createHash('md5');\nif (salt) { h.update(salt); }\nh.update(password);", 1),
         ("const h = createHash('sha256');\nh.update(file);\nconst x = 1;\nconst g = createHash('md5');\ng.update(pwd);", 4),
     ],
@@ -500,6 +501,7 @@ def test_js_hash_updated_later_is_flagged(tmp_path, source, line):
         "const h = createHash('sha256');\nh.update(file);\nconst save = (h, password) => h.update(password);",
         "function a() { const h = createHash('md5'); h.update(file); }\nh.update(password);",
         "function a() { var h = createHash('md5'); h.update(file); }\nh.update(password);",
+        "const h = createHmac('sha256', key);\nconst sum = file => {\n  var h = createHash('sha256');\n  h.update(file);\n};\nh.update(password);",
     ],
 )
 def test_js_other_updates_are_not_flagged(tmp_path, source):

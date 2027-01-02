@@ -4,7 +4,7 @@ import bisect
 import re
 
 FUNCTION_START = re.compile(
-    r"(?:\b(if|while|switch|for|catch|with)\s{0,9})?\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
+    r"(?:\b(if|while|switch|for|catch|with)\s*)?\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
 )
 BODY_MARK = re.compile(r"[()\[\]{},;\n]")
 

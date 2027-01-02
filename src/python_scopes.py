@@ -2,8 +2,6 @@
 
 import ast
 
-NAMED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)
-
 
 class Scopes:
     """Every node with the number of its scope (0 is the module), and where names get their values."""
@@ -17,7 +15,7 @@ class Scopes:
             self.nodes.append((node, scope))
             self._bind(node, scope)
             children, inside = list(ast.iter_child_nodes(node)), set()
-            if isinstance(node, (*NAMED[:3], ast.Lambda)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                 if isinstance(node, ast.ClassDef):
                     self.classes.add(len(self.parents))
                 else:
@@ -36,14 +34,13 @@ class Scopes:
             names = [node.id]
         elif isinstance(node, ast.arg):
             names = [node.arg]
-        elif isinstance(node, NAMED):
-            names = [node.name]
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             self.shared.update(node.names)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = [(alias.asname or alias.name).split(".")[0] for alias in node.names]
         elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict):
             self.dictionaries.update({(scope, getattr(target, "id", "")): node.value for target in node.targets})
+        else:  # functions, classes, "import a as b", "except E as e", and the names that match captures
+            name = getattr(node, "asname", 0) or getattr(node, "name", 0) or getattr(node, "rest", 0)
+            names = [name.split(".")[0]] if isinstance(name, str) else []
         for name in names:
             self.given[scope, name] = self.given.get((scope, name), 0) + 1
 

@@ -87,9 +87,9 @@ def ks010_weak_rsa(name: str, language: str, text: str) -> Iterator[Finding]:
         found += [(match.start(), _cipher_problem(read, match, old, forge)) for match in CIPHER.finditer(code)]
     signers = [(match, (match.group(1) or match.group(2)).lower()) for match in SIGN.finditer(code)]
     imported = {}  # local name -> sign or verify; "sign" if it is used for both, because that is more severe
-    given = re.findall(r"(?:^|,)\s*(sign|verify)\b(?:\s*(?:as\b|:)\s*([\w$]+))?", ",".join(NAMED.findall(code)[:5]))
-    for action, other in given[:9]:
-        imported[other or action] = min(action, imported.get(other or action, action))
+    given = re.findall(r"(?:^|,)\s*(sign|verify)\b(?:\s*(?:as\b|:)\s*([\w$]+))?", ",".join(NAMED.findall(code)))
+    for action, other in sorted(set(given))[:9][::-1]:
+        imported[other or action] = action
     hidden = hidden_parts(code, set(imported)) if imported else {}
     for local, action in imported.items():
         for match in re.finditer(rf"(?<![\w$.]){re.escape(local)}\s*\(", code):
