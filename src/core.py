@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 # Files bigger than this are skipped (minified bundles, generated code).
 MAX_FILE_BYTES = 1_000_000
@@ -189,8 +189,7 @@ def to_text(result: ScanResult) -> str:
     for s in result.skipped:
         lines.append(f"skipped {s['path']}: {s['reason']}")
     count = len(result.findings)
-    noun = "finding" if count == 1 else "findings"
-    lines.append(f"{SCRIPT_NAME} {VERSION}: {result.files_scanned} files scanned, {count} {noun}")
+    lines.append(f"{SCRIPT_NAME} {VERSION}: {result.files_scanned} files scanned, {count} finding{'s' * (count != 1)}")
     return "\n".join(lines)
 
 

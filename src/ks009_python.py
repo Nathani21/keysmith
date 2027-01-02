@@ -6,19 +6,20 @@ from typing import Iterator
 
 from core import Finding, line_index, rule, snippet_at
 from python_imports import full_name, imported_names
+from python_scopes import Scopes
 from python_tree import parse_python
 from python_values import constants_in, follow
 from skipped_paths import TEST_FILE
 
-NOT_CHECKED = "the token's signature is not checked, so anyone can write their own token; decode it with the key"
-UNSIGNED = 'the "none" algorithm means no signature, so anyone can write their own token; use HS256, RS256 or EdDSA'
-TOKEN_CHOOSES = "the token itself chooses how it is checked; write the algorithm you expect in the code"
+NOT_CHECKED = "the token's signature is not checked, so anyone can write one; decode it with the key"
+UNSIGNED = 'the "none" algorithm means no signature, so anyone can write a token; use HS256, RS256 or EdDSA'
+TOKEN_CHOOSES = "the token itself chooses how it is checked; name the algorithm in the code"
 NOT_PINNED = 'this accepts algorithms you did not choose; pass a list such as algorithms=["HS256"]'
-MIXED = "shared-secret (HS) and public-key algorithms are accepted together, so the public key can sign tokens; allow one"
+MIXED = "HS and public-key algorithms together let the public key sign tokens; allow one"
 NEVER_EXPIRES = 'this token never expires, so a stolen one works for ever; add an "exp" claim'
 EXPIRY_IGNORED = "expired tokens are accepted, so a stolen one works for ever; keep the check on"
 
-DECODE = re.compile(r"(?:jose\.)?jwt\.(?:decode|decode_complete)|jose\.jws\.verify")
+DECODE = re.compile(r"(?:jose\.)?jwt\.decode(?:_complete)?|jose\.jws\.verify")
 ENCODE = re.compile(r"(?:jose\.)?jwt\.encode")
 UNVERIFIED = re.compile(r"jose\.jw[ts]\.get_unverified_claims")
 RANK = ("high", "medium")
@@ -31,24 +32,24 @@ def _argument(call: ast.Call, position: int, name: str) -> ast.AST:
     return (named or call.args[position : position + 1] or [None])[0]
 
 
-def _place(node: ast.AST) -> tuple:
-    """("", "p") for p and ("self", "p") for self.p; None for anything else."""
+def _where(node: ast.AST, scope: int, scopes: Scopes) -> tuple:
+    """(scope, "", "p") for p and (0, "self", "p") for self.p; None for anything else."""
     if isinstance(node, ast.Name):
-        return "", node.id
-    owner = getattr(node, "value", None) if isinstance(node, ast.Attribute) else None
-    return (getattr(owner, "id", "") or getattr(owner, "attr", ""), node.attr) if owner else None
+        return scopes.home(node.id, scope), "", node.id
+    if not isinstance(node, ast.Attribute):
+        return None
+    return 0, getattr(node.value, "id", "") or getattr(node.value, "attr", ""), node.attr
 
 
-def _changed_names(nodes: list) -> set:
+def _changed_places(scopes: Scopes) -> set:
     """Places of dictionaries that are filled in later: p["exp"] = ..., p.update(...), p |= ..."""
     changed = set()
-    for node in nodes:
-        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
-            changed.add(_place(node.value))
+    for node, scope in scopes.nodes:
+        is_entry = isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+        if is_entry or isinstance(node, ast.Attribute) and node.attr in ("update", "setdefault"):
+            changed.add(_where(node.value, scope, scopes))
         elif isinstance(node, ast.AugAssign):
-            changed.add(_place(node.target))
-        elif isinstance(node, ast.Attribute) and node.attr in ("update", "setdefault"):
-            changed.add(_place(node.value))
+            changed.add(_where(node.target, scope, scopes))
     return changed - {None}
 
 
@@ -94,12 +95,12 @@ def _algorithm_problem(node: ast.AST, names: dict, constants: dict) -> tuple:
     return ("medium", MIXED) if len(families) == 2 else None
 
 
-def _decode_problem(call: ast.Call, called: str, changed: set, names: dict, constants: dict) -> tuple:
+def _decode_problem(call: ast.Call, called: str, changed: set, scope: int, scopes: Scopes, names: dict, constants: dict) -> tuple:
     """(severity, message) for reading a token, or None."""
     jws = called == "jose.jws.verify"  # its fourth argument is verify, not options
     options = _argument(call, 99 if jws else 3, "options")
-    settings = {} if options is None else _entries(options, constants)
-    if _place(options) in changed:
+    settings = {} if options is None else _entries(scopes.dictionary(options, scope), constants)
+    if _where(options, scope, scopes) in changed:
         settings = None
     if _is_off(_argument(call, 3 if jws else 99, "verify"), constants) or settings and _is_off(
         settings.get("verify_signature"), constants
@@ -119,7 +120,7 @@ def _decode_problem(call: ast.Call, called: str, changed: set, names: dict, cons
     return ("medium", EXPIRY_IGNORED) if settings and _is_off(settings.get("verify_exp"), constants) else None
 
 
-def _encode_problem(call: ast.Call, changed: set, constants: dict) -> tuple:
+def _encode_problem(call: ast.Call, changed: set, scope: int, scopes: Scopes, constants: dict) -> tuple:
     """(severity, message) for making a token, or None."""
     algorithm = _argument(call, 2, "algorithm")
     known = follow(algorithm, constants)
@@ -130,9 +131,9 @@ def _encode_problem(call: ast.Call, changed: set, constants: dict) -> tuple:
         if str(known.value).lower() == "none" and (known.value is not None or no_key):
             return "high", UNSIGNED
     payload = _argument(call, 0, "payload") or _argument(call, 0, "claims")
-    if _place(payload) in changed:
+    if _where(payload, scope, scopes) in changed:
         return None
-    claims = _entries(payload, constants)
+    claims = _entries(scopes.dictionary(payload, scope), constants)
     return ("medium", NEVER_EXPIRES) if claims is not None and "exp" not in claims else None
 
 
@@ -144,16 +145,16 @@ def ks009_jwt(name: str, language: str, text: str) -> Iterator[Finding]:
     tree = parse_python(text)
     names, constants = imported_names(tree), constants_in(tree)
     found, verified = [], False
-    nodes = list(ast.walk(tree))
-    changed = _changed_names(nodes)
-    for node in nodes:
+    scopes = Scopes(tree)
+    changed = _changed_places(scopes)
+    for node, scope in scopes.nodes:
         called = full_name(node.func, names) if isinstance(node, ast.Call) else ""
         problem = None
         if DECODE.fullmatch(called):
-            problem = _decode_problem(node, called, changed, names, constants)
+            problem = _decode_problem(node, called, changed, scope, scopes, names, constants)
             verified = verified or not problem or problem[1] != NOT_CHECKED
         elif ENCODE.fullmatch(called):
-            problem = _encode_problem(node, changed, constants)
+            problem = _encode_problem(node, changed, scope, scopes, constants)
         elif UNVERIFIED.fullmatch(called):
             problem = "high", NOT_CHECKED
         if problem:

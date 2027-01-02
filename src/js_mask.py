@@ -18,9 +18,11 @@ def plain_js(text: str) -> str:
     """The code with comments, and punctuation inside strings, blanked; offsets unchanged.
 
     Code in a template literal's ${...} is kept, as if in round brackets.
+
+    modes holds "text" for a template literal, or the brace depth inside its ${...}.
     """
     out, i = [], 0
-    modes = []  # "text" in a template literal, or the brace depth inside its ${...}
+    modes = []
     while i < len(text):
         in_template = bool(modes) and modes[-1] == "text"
         match = (JS_TEMPLATE if in_template else JS_SKIP).search(text, i)

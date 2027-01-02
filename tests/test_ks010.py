@@ -141,6 +141,14 @@ def test_python_look_alikes_are_not_flagged(tmp_path, source):
         ("const { sign: s } = require('crypto');\ns('md5', d, k)", 2, "medium"),
         ("subtle.importKey('spki', d, {name: 'RSA-PSS', hash: {name: 'SHA-1',}}, true, ['verify'])", 1, "low"),
         ("import { createHash, sign } from 'node:crypto'; sign('md5', d, k)", 1, "medium"),
+        ("subtle.importKey('spki', d, {name:'RSA-PSS', hash:{'name':'SHA-1'}}, true, ['verify'])", 1, "low"),
+        ("import JSEncrypt from 'jsencrypt';\nconst enc = new JSEncrypt();\nenc.encrypt(data,);", 3, "medium"),
+        ("import forge from 'node-forge';\npublicKey.encrypt(data,);", 2, "medium"),
+        ("import {sign} from 'node:crypto';\nif (sign('md5', data, key)) { go(); }", 2, "medium"),
+        ("import {sign} from 'node:crypto';\nfunction f(fn = sign) { return sign('md5', data, key); }", 2, "medium"),
+        ("import { sign } from 'node:crypto';\nconst f = (sign) => sign + 1;\nsign('md5', data, key);", 3, "medium"),
+        ("import { sign } from 'node:crypto';\nfunction f(sign) {\n  if (a) { sign('md5', d, k); }\n}\nsign('md5', data, key);", 5, "medium"),
+        ("import { sign } from 'crypto';\nlist.map(sign => sign.a, sign('md5', d, k));", 2, "medium"),
     ],
 )
 def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
@@ -176,6 +184,10 @@ def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
         "import { sign } from 'node:crypto';\nsign('sha256', d, k); o.sign('sha1')",
         "import { createHash as sign } from 'node:crypto'; sign('md5')",
         "const { createHash: sign, createHmac: verify } = require('crypto'); sign('md5'); verify('sha1', k)",
+        "import {sign} from 'node:crypto';\nfunction format(sign) {\n  return sign('md5', data, key);\n}",
+        "import { sign } from 'node:crypto';\nconst f = (d, { sign }) => { return sign('md5', d); };",
+        "import { sign } from 'crypto';\n" + "function f(sign) {}\n" * 1001 + "function last(sign) { sign('md5', data, key); }",
+        "import { sign } from 'crypto';\nlist.map(sign => sign('md5'), [1, 2]);",
     ],
 )
 def test_js_look_alikes_are_not_flagged(tmp_path, source):
@@ -191,6 +203,16 @@ def test_js_look_alikes_are_not_flagged(tmp_path, source):
 )
 def test_test_files_are_left_out(tmp_path, script, filename, source):
     assert found(script, filename, source, tmp_path) == []
+
+
+def test_one_name_for_sign_and_verify_gets_the_higher_severity(tmp_path):
+    source = (
+        "const { sign: op } = require('crypto');\nfunction check() {\n  const { verify: op } = require('crypto');\n"
+        "  return op('sha1', d, k, s);\n}\nop('sha1', d, k);"
+    )
+    assert found(js, "app.js", source, tmp_path) == [(4, "medium"), (6, "medium")]
+    source = "const { sign: a, verify: b } = require('crypto');\na('sha1', d, k);\nb('sha1', d, k, s);"
+    assert found(js, "app.js", source, tmp_path) == [(2, "medium"), (3, "low")]
 
 
 HOSTILE = {

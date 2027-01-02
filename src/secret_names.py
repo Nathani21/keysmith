@@ -32,6 +32,14 @@ MAKER_WORDS = frozenset(
     {"generate", "generator", "gen", "create", "make", "new", "get", "random", "build", "issue", "mint", "rand"}
 )
 
+# Functions that start with one of these use a secret that already exists: check_token, sendOtp.
+USER_WORDS = frozenset(
+    "add apply attach authenticate authorize cache check clear confirm consume copy count decode decrypt delete "
+    "encode encrypt enter expire fetch find handle has hash hide inject invalidate is load log lookup mask match on "
+    "parse process read redact refresh remove render replace request require resend revoke save scan select send set "
+    "shift should show skip split store strip submit test tokenize track try update use validate verify with write".split()
+)
+
 
 def is_secret_name(identifier: str) -> bool:
     """True for reset_token, otpCode, api_key, new_password; false for token_count, sort_key."""
@@ -46,8 +54,12 @@ def is_secret_name(identifier: str) -> bool:
 
 
 def makes_a_secret(function: str) -> bool:
-    """True for function names such as generate_token, makeOtp, createSessionId."""
-    return is_secret_name(function) and bool(MAKER_WORDS & set(name_parts(function)))
+    """True for function names such as generate_token, makeOtp, and for ones that name the result: reset_token, sessionId."""
+    parts = name_parts(function)
+    if not is_secret_name(function):
+        return False
+    names_the_result = parts[-1] in SECRET_WORDS | PASSWORD_WORDS | set(SECRET_PAIRS)
+    return bool(MAKER_WORDS & set(parts)) or names_the_result and parts[0] not in USER_WORDS
 
 
 def in_secret_context(targets: list, function: str) -> bool:

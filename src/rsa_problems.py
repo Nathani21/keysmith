@@ -1,7 +1,7 @@
 """What KS010 says, for every language."""
 
-SHORT_KEY = "a {}-bit key is too short, and an attacker may be able to work out the private key; use 3072 bits (2048 at least)"
-OLD_PADDING = "PKCS#1 v1.5 padding can let an attacker decrypt messages by watching how errors differ; use OAEP with SHA-256"
+SHORT_KEY = "a {}-bit key is too short, so an attacker may work out the private key; use 3072 bits (2048 at least)"
+OLD_PADDING = "PKCS#1 v1.5 padding lets an attacker decrypt messages if errors differ; use OAEP with SHA-256"
 NO_PADDING = "RSA without padding does not protect the message; use OAEP with SHA-256"
 OLD_SIGNATURE = "SHA-1 and MD5 collisions let an attacker reuse a signature on another document; use SHA-256"
 
