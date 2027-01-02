@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence
 
 # src/core.py
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 MAX_FILE_BYTES = 1_000_000
 

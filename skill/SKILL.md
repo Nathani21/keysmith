@@ -1,6 +1,6 @@
 ---
 name: keysmith
-description: Audits a codebase for cryptography mistakes (weak password hashing, insecure randomness, ECB mode and broken ciphers, reused IVs, hardcoded keys, timing-unsafe comparisons, weak KDF settings, disabled TLS verification, JWT misuse, weak RSA), explains each one and fixes it with a regression test. Use when asked to audit, review or fix encryption, hashing, passwords, tokens, keys or secrets in Python, JavaScript or TypeScript code.
+description: Audits a codebase for cryptography mistakes (weak password hashing, insecure randomness, ECB mode and broken ciphers, reused IVs, hardcoded keys, timing-unsafe comparisons, weak KDF settings, disabled TLS verification, JWT misuse, weak RSA), explains each one and fixes it with a regression test. Use when asked to audit, review or fix encryption, hashing, passwords, tokens, keys or secrets in Python, JavaScript or TypeScript code, or asked things like "is my crypto safe", "check how we store passwords", "find hardcoded secrets" or "review our JWT code".
 ---
 
 # keysmith
@@ -18,7 +18,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 - **Scanner hits are leads, not verdicts.** Read the code around every hit before reporting it.
 - **Never repeat a secret.** Refer to a found key or password by file and line, masked to its first 4 characters.
 - **Change nothing until the user approves the fix plan.**
-- **Say exactly what was checked.** A clean scan means only that the scanner found none of the forms it knows for rows marked *scanner* below; each rule's reference file lists what it misses. Rows marked *manual* are covered only by your own review in step 3. Never call the code "secure".
+- **Say exactly what was checked.** A clean scan means only that the scanner found none of the forms it knows; each rule's reference file lists what it misses, and only your own review in step 3 covers those. Never call the code "secure".
 
 ## Workflow
 
@@ -61,7 +61,7 @@ Find the cryptography mistakes in a project, prove each one by reading the code,
 
    What is not scanned: the `skipped` list in the output names files over 1 MB, binary files and `.py` files that are not valid Python 3 (review those by hand). A reason that starts with a rule ID (`KS007: check failed`) means that only that rule could not check the file: do that rule's review of the file by hand. Dependency and build folders (`node_modules`, virtual environments, `vendor`, `dist`, `build`, caches) found *inside* the audited folder, and symbolic links inside it, are excluded silently and never appear in that list. The folder you pass is always scanned, even if it is one of those names (auditing `node_modules` directly works). If the path you pass is itself a symbolic link: a linked folder is scanned; a linked file is scanned only when the link's own name ends in a supported extension (`.py`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`). Say all of this in the report.
 
-3. **Manual review.** The scanner does not cover every mistake yet (see the **Scanner** column below). For every row marked *manual*, search the code yourself. For rows marked *scanner*, read the "misses" section of `references/<ID>.md` and search for those forms too. Useful starting points:
+3. **Manual review.** The scanner has checks for every row in the checklist below, but it cannot see every form of each mistake. For each row, read the "misses" section of `references/<ID>.md` and search for those forms yourself. Useful starting points:
    - Python: `hashlib`, `hmac`, `secrets`, `random`, `cryptography`, `Crypto`/`Cryptodome`, `jwt`, `ssl`, `verify=`
    - JavaScript/TypeScript: `crypto`, `createCipheriv`, `createHash`, `Math.random`, `jsonwebtoken`, `jose`, `bcrypt`, `rejectUnauthorized`, `NODE_TLS_REJECT_UNAUTHORIZED`
 

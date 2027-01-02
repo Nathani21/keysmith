@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence
 
 # src/core.py
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -271,7 +271,7 @@ def plain_js(text: str) -> str:
 
 # src/js_scopes.py
 FUNCTION_START = re.compile(
-    r"(?:\b(if|while|switch|for|catch|with)\s{0,9})?\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
+    r"(?:\b(if|while|switch|for|catch|with)\s*)?\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
 )
 BODY_MARK = re.compile(r"[()\[\]{},;\n]")
 
@@ -329,7 +329,7 @@ JS_KEPT = re.compile(
     re.I,
 )
 JS_NEXT_UPDATE = re.compile(r"\)\s*\.\s*update\s*\(")
-FUNCTION_BLOCK = re.compile(r"(\w*)\s*\([^()]*\)\s*(?::[^=;{()]{0,60})?(?:=>\s*)?\{\Z")
+FUNCTION_BLOCK = re.compile(r"(\w*)\s*\([^()]*\)\s*(?::[^=;{()]{0,60})?(?:=>\s*)?\{\Z|[\w$]\s*=>\s*\{\Z")
 CONTROL_WORDS = ("if", "for", "while", "switch", "catch", "with")
 MAX_UPDATES = 5
 MAX_KEPT = 1000
@@ -369,13 +369,14 @@ def _kept_hashes(text: str, read: list) -> Iterator[tuple]:
         elif stack:
             opened_by[brace.start()] = stack.pop()
     for match in made[:MAX_KEPT]:
-        name, depth = match.group(2), 0
+        name, depth, lowest = match.group(2), 0, 0
         used = re.compile(rf"[{{}}]|(?<![\w$.]){re.escape(name)}\s*(?:(\.\s*update\s*\()|=(?![=>]))")
         for step in used.finditer(code, match.end(), match.end() + MAX_FOLLOWED):
             if step.group() in "{}":
                 depth += 1 if step.group() == "{" else -1
-                if depth >= 0 or not match.group(1):
+                if depth >= lowest or not match.group(1):
                     continue
+                lowest = depth
                 opened = opened_by.get(step.start(), 0)
                 block = FUNCTION_BLOCK.search(code, max(0, opened - 300), opened + 1)
                 if match.group(1) != "var" or block and block.group(1) not in CONTROL_WORDS:

@@ -29,7 +29,7 @@ JS_KEPT = re.compile(
 )
 JS_NEXT_UPDATE = re.compile(r"\)\s*\.\s*update\s*\(")
 # ") {" or "=> {" after parameters, but not if (...) {
-FUNCTION_BLOCK = re.compile(r"(\w*)\s*\([^()]*\)\s*(?::[^=;{()]{0,60})?(?:=>\s*)?\{\Z")
+FUNCTION_BLOCK = re.compile(r"(\w*)\s*\([^()]*\)\s*(?::[^=;{()]{0,60})?(?:=>\s*)?\{\Z|[\w$]\s*=>\s*\{\Z")
 CONTROL_WORDS = ("if", "for", "while", "switch", "catch", "with")
 MAX_UPDATES = 5
 MAX_KEPT = 1000  # hash objects followed per file, each for this many characters
@@ -80,13 +80,14 @@ def _kept_hashes(text: str, read: list) -> Iterator[tuple]:
         elif stack:
             opened_by[brace.start()] = stack.pop()
     for match in made[:MAX_KEPT]:
-        name, depth = match.group(2), 0
+        name, depth, lowest = match.group(2), 0, 0
         used = re.compile(rf"[{{}}]|(?<![\w$.]){re.escape(name)}\s*(?:(\.\s*update\s*\()|=(?![=>]))")
         for step in used.finditer(code, match.end(), match.end() + MAX_FOLLOWED):
             if step.group() in "{}":
                 depth += 1 if step.group() == "{" else -1
-                if depth >= 0 or not match.group(1):
+                if depth >= lowest or not match.group(1):
                     continue
+                lowest = depth  # a block around the hash has ended, not one that came after it
                 opened = opened_by.get(step.start(), 0)
                 block = FUNCTION_BLOCK.search(code, max(0, opened - 300), opened + 1)
                 if match.group(1) != "var" or block and block.group(1) not in CONTROL_WORDS:

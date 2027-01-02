@@ -48,8 +48,8 @@ def _changed_places(scopes: Scopes) -> set:
         is_entry = isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
         if is_entry or isinstance(node, ast.Attribute) and node.attr in ("update", "setdefault"):
             changed.add(_where(node.value, scope, scopes))
-        elif isinstance(node, ast.AugAssign):
-            changed.add(_where(node.target, scope, scopes))
+        elif isinstance(node, (ast.AugAssign, ast.Assign)):  # after payload = claims, a change to one changes both
+            changed.add(_where(getattr(node, "target", node.value), scope, scopes))
     return changed - {None}
 
 

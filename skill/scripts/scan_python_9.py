@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence
 
 # src/core.py
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -265,8 +265,6 @@ def follow(node: ast.AST, constants: dict, stop_at: str = "") -> ast.AST:
     return None
 
 # src/python_scopes.py
-NAMED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)
-
 class Scopes:
 
     def __init__(self, tree: ast.AST) -> None:
@@ -278,7 +276,7 @@ class Scopes:
             self.nodes.append((node, scope))
             self._bind(node, scope)
             children, inside = list(ast.iter_child_nodes(node)), set()
-            if isinstance(node, (*NAMED[:3], ast.Lambda)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                 if isinstance(node, ast.ClassDef):
                     self.classes.add(len(self.parents))
                 else:
@@ -297,14 +295,13 @@ class Scopes:
             names = [node.id]
         elif isinstance(node, ast.arg):
             names = [node.arg]
-        elif isinstance(node, NAMED):
-            names = [node.name]
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             self.shared.update(node.names)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = [(alias.asname or alias.name).split(".")[0] for alias in node.names]
         elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict):
             self.dictionaries.update({(scope, getattr(target, "id", "")): node.value for target in node.targets})
+        else:
+            name = getattr(node, "asname", 0) or getattr(node, "name", 0) or getattr(node, "rest", 0)
+            names = [name.split(".")[0]] if isinstance(name, str) else []
         for name in names:
             self.given[scope, name] = self.given.get((scope, name), 0) + 1
 
@@ -361,8 +358,8 @@ def _changed_places(scopes: Scopes) -> set:
         is_entry = isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
         if is_entry or isinstance(node, ast.Attribute) and node.attr in ("update", "setdefault"):
             changed.add(_where(node.value, scope, scopes))
-        elif isinstance(node, ast.AugAssign):
-            changed.add(_where(node.target, scope, scopes))
+        elif isinstance(node, (ast.AugAssign, ast.Assign)):
+            changed.add(_where(getattr(node, "target", node.value), scope, scopes))
     return changed - {None}
 
 def _entries(node: ast.AST, constants: dict) -> dict:

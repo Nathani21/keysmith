@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence
 
 # src/core.py
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 MAX_FILE_BYTES = 1_000_000
 
@@ -320,7 +320,7 @@ class Reader:
 
 # src/js_scopes.py
 FUNCTION_START = re.compile(
-    r"(?:\b(if|while|switch|for|catch|with)\s{0,9})?\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
+    r"(?:\b(if|while|switch|for|catch|with)\s*)?\(([^()]{0,300})\)\s*(?::[^=;{()]{0,60})?(?:=>|\{)|(?<![\w$])([\w$]+)\s*=>"
 )
 BODY_MARK = re.compile(r"[()\[\]{},;\n]")
 
@@ -442,9 +442,9 @@ def ks010_weak_rsa(name: str, language: str, text: str) -> Iterator[Finding]:
         found += [(match.start(), _cipher_problem(read, match, old, forge)) for match in CIPHER.finditer(code)]
     signers = [(match, (match.group(1) or match.group(2)).lower()) for match in SIGN.finditer(code)]
     imported = {}
-    given = re.findall(r"(?:^|,)\s*(sign|verify)\b(?:\s*(?:as\b|:)\s*([\w$]+))?", ",".join(NAMED.findall(code)[:5]))
-    for action, other in given[:9]:
-        imported[other or action] = min(action, imported.get(other or action, action))
+    given = re.findall(r"(?:^|,)\s*(sign|verify)\b(?:\s*(?:as\b|:)\s*([\w$]+))?", ",".join(NAMED.findall(code)))
+    for action, other in sorted(set(given))[:9][::-1]:
+        imported[other or action] = action
     hidden = hidden_parts(code, set(imported)) if imported else {}
     for local, action in imported.items():
         for match in re.finditer(rf"(?<![\w$.]){re.escape(local)}\s*\(", code):

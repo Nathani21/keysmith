@@ -149,6 +149,8 @@ def test_python_look_alikes_are_not_flagged(tmp_path, source):
         ("import { sign } from 'node:crypto';\nconst f = (sign) => sign + 1;\nsign('md5', data, key);", 3, "medium"),
         ("import { sign } from 'node:crypto';\nfunction f(sign) {\n  if (a) { sign('md5', d, k); }\n}\nsign('md5', data, key);", 5, "medium"),
         ("import { sign } from 'crypto';\nlist.map(sign => sign.a, sign('md5', d, k));", 2, "medium"),
+        ("import {sign} from 'crypto';\nif /* crypto support */ (sign) { sign('md5', d, k); }", 2, "medium"),
+        ("const a = () => { const { sign, verify } = require('crypto'); };\nconst b = () => { const { sign, verify } = require('crypto'); };\nconst c = () => { const { sign, verify } = require('crypto'); };\nconst d = () => { const { sign, verify } = require('crypto'); };\nconst { sign, verify: check } = require('crypto');\ncheck('md5', d, k, s);", 6, "low"),
     ],
 )
 def test_js_mistakes_are_flagged(tmp_path, source, line, severity):
